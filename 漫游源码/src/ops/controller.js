@@ -7,7 +7,7 @@ import { EDGE_MAP, groundYAt, isEdgeOpen } from './network.js';
 import { buildRoutePolyline3D, findBestRoute } from './routing.js';
 import { getEnvAtTime } from './simulation.js';
 import {
-  describeCounterfactual, escapeHtml,
+  escapeHtml,
   exportOfflineHtmlReport, renderCopilotHtml, renderLedgerHtml,
 } from './report.js';
 
@@ -295,10 +295,25 @@ export function createOpsController({ engineClient, hooks }) {
     return { weather, jhClosed: netState.jhClosed };
   }
 
+  function counterfactualHtml({ forcedStoreId, beforeOnTime, afterOnTime, deltaOnTime, lostParties }) {
+    const store = STORE_MAP[forcedStoreId]?.shortName ?? forcedStoreId;
+    const delta = `${deltaOnTime > 0 ? '+' : deltaOnTime < 0 ? '−' : '±'}${Math.abs(deltaOnTime)} 组`;
+    const lost = lostParties.map(({ label }) => {
+      const [, name = label, detail = ''] = String(label).match(/^([^（(]+)[（(](.*)[）)]$/) ?? [];
+      return `<div class="ops-swap-cf-lost"><strong>${escapeHtml(name.trim())}</strong>${detail
+        ? `<span>${escapeHtml(detail.split('·').map((s) => s.trim()).join(' · '))}</span>` : ''}</div>`;
+    }).join('');
+    return `<div class="ops-swap-cf-head">强制把${escapeHtml(store)}给 A 组</div>
+      <div class="ops-kv-row tnum"><span>按时入座 ${escapeHtml(beforeOnTime)} → ${escapeHtml(afterOnTime)} 组</span>
+        <span class="ops-badge ${deltaOnTime < 0 ? 'is-hot' : 'is-ok'}">${escapeHtml(delta)}</span></div>
+      ${lost ? `<div class="ops-swap-cf-sub">失去按时入座：</div>${lost}` : ''}`;
+  }
+
   function renderShowcase(frameCamera = false) {
     ui.opsSwapBox.hidden = false;
     setText(ui.opsSwapBox.querySelector('.ops-swap-title > span'),
-      `增广置换链证明（${formatSimClock(showcase.nowSec)} · ${WEATHER[showcase.weather]}）`);
+      `置换链证明 · 快照 ${formatSimClock(showcase.nowSec)} ${WEATHER[showcase.weather]}`);
+    ui.opsSwapBox.querySelector('.ops-swap-title > span').title = '固定的复现快照，不随时间轴变化';
     const { greedy, mcmf, bExclusions } = showcase;
     const delta = mcmf.onTimeCount - greedy.onTimeCount;
     const rainExclusion = bExclusions.find(({ storeId, reasonCode }) =>
@@ -318,9 +333,10 @@ export function createOpsController({ engineClient, hooks }) {
       <strong>按时入座：贪心 ${escapeHtml(greedy.onTimeCount)} 组 → 全局 ${escapeHtml(mcmf.onTimeCount)} 组</strong>
       <span class="ops-badge is-ok">${escapeHtml(`${delta >= 0 ? '+' : ''}${delta}`)} 组</span>
     </div>${rows}`;
+    const cfWasHidden = ui.opsCounterfactualOut.hidden;
     ui.opsCounterfactualOut.hidden = !counterfactual;
-    if (counterfactual) setText(ui.opsCounterfactualOut, describeCounterfactual(counterfactual)
-      .replaceAll('S03', '正弘 B1').replaceAll('G_SHOW_A', 'A 组').replaceAll('G_SHOW_B', 'B 组'));
+    if (counterfactual) ui.opsCounterfactualOut.innerHTML = counterfactualHtml(counterfactual);
+    if (counterfactual && cfWasHidden) ui.opsCounterfactualOut.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     hooks.setSwapShowcase(showcase, true, frameCamera);
     renderCopilot();
   }
@@ -355,22 +371,24 @@ export function createOpsController({ engineClient, hooks }) {
   function renderStores() {
     const root = ui.opsTabStores;
     if (!storeCells) {
-      const pills = (items, attr, label) => Object.values(items).map((item) =>
-        `<button type="button" class="ops-pill-opt" data-${attr}="${item.id}">${escapeHtml(label(item))}</button>`,
+      const pills = (items, attr, label, title) => Object.values(items).map((item) =>
+        `<button type="button" class="ops-pill-opt" data-${attr}="${item.id}"${title ? ` title="${escapeHtml(title(item))}"` : ''}>${escapeHtml(label(item))}</button>`,
       ).join('');
       root.innerHTML = `<div class="ops-step-box">
-        <div class="ops-pill-row" role="group" aria-label="仿真负荷">${pills(LOAD_PRESETS, 'load', (p) => `${p.id} 组`)}</div>
-        <div class="ops-pill-row" role="group" aria-label="调度目标">${pills(OBJECTIVE_PRESETS, 'objective', (p) => p.label)}</div>
+        <div class="ops-pill-field"><span class="ops-pill-label">客流规模</span>
+          <div class="ops-pill-row" role="group" aria-label="客流规模">${pills(LOAD_PRESETS, 'load', (p) => `${p.id} 组`, (p) => p.label)}</div></div>
+        <div class="ops-pill-field"><span class="ops-pill-label">调度目标</span>
+          <div class="ops-pill-row" role="group" aria-label="调度目标">${pills(OBJECTIVE_PRESETS, 'objective', (p) => p.label)}</div></div>
         <label class="ops-check"><input type="checkbox" data-field-verified> 仅用已核验通道</label>
-        <div class="ops-note">推演余桌按未来 10 分钟统计，C 端库存随交易更新。</div>
-        <table class="ops-table"><thead><tr><th scope="col">门店</th><th scope="col">排队</th><th scope="col">推演余桌</th><th scope="col">C 端余桌</th><th scope="col">接单</th></tr></thead>
+        <div class="ops-note">余桌：未来 10 分钟推演；C 端：当前可锁桌，随交易更新。</div>
+        <table class="ops-table ops-store-table"><thead><tr><th scope="col">门店</th><th scope="col" title="当前排队组数">排队</th><th scope="col" title="未来 10 分钟推演余桌">余桌</th><th scope="col" title="C 端当前可锁桌">C 端</th><th scope="col" title="开关：是否接受分流订单">接单</th></tr></thead>
           <tbody>${STORES.map((store) => `<tr data-store-row="${store.id}">
-          <td><button type="button" class="ops-pill-opt" data-focus-store="${store.id}">${escapeHtml(store.shortName)}</button></td>
+          <td><button type="button" class="ops-store-link" data-focus-store="${store.id}" title="${escapeHtml(store.name)}">${escapeHtml(store.shortName)}</button></td>
           <td data-queue></td><td data-tables></td><td data-live></td>
-          <td><button type="button" class="ops-pill-opt" data-pause-store="${store.id}"></button></td></tr>`).join('')}</tbody></table>
+          <td><button type="button" class="ops-switch" role="switch" data-pause-store="${store.id}" aria-label="${escapeHtml(store.shortName)} 接单"></button></td></tr>`).join('')}</tbody></table>
         </div>`;
       storeCells = nodes(root, '[data-store-row]').map((row) => ({
-        id: row.dataset.storeRow,
+        id: row.dataset.storeRow, row,
         queue: row.querySelector('[data-queue]'), tables: row.querySelector('[data-tables]'),
         live: row.querySelector('[data-live]'), pause: row.querySelector('[data-pause-store]'),
       }));
@@ -389,9 +407,12 @@ export function createOpsController({ engineClient, hooks }) {
       setText(cell.queue, String(Math.round(interpolate(a.activeQueues[id], b.activeQueues[id], mix))));
       setText(cell.tables, String(Math.round(interpolate(a.availTables[id], b.availTables[id], mix))));
       setText(cell.live, String(stock.available));
-      setText(cell.pause, stock.paused ? '恢复' : '暂停');
-      active(cell.pause, stock.paused);
-      pressed(cell.pause, stock.paused);
+      const accepting = !stock.paused;
+      if (cell.pause.getAttribute('aria-checked') !== String(accepting)) {
+        cell.pause.setAttribute('aria-checked', String(accepting));
+        cell.pause.title = accepting ? '接单中 · 点击暂停' : '已暂停 · 点击恢复';
+        cell.row.classList.toggle('is-paused', !accepting);
+      }
     }
   }
 
