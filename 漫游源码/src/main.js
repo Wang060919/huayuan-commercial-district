@@ -17,7 +17,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createOpsController } from './ops/controller.js';
 import { createStreetGuide } from './ops/guide.js';
 import { createOpsOverlay, getMerchantPressure } from './ops/overlay.js';
-import { createPointCloudController } from './ops/pointcloud.js';
+import { classifyCloudSurface, createPointCloudController } from './ops/pointcloud.js';
 import { ANCHOR_MAP, STORES, simSecToEnvKey } from './ops/scenarios.js';
 import { getEnvAtTime } from './ops/simulation.js';
 import { createOpsEngine } from './ops/worker.js';
@@ -26,6 +26,8 @@ const byId = (id) => document.getElementById(id);
 const vec = (values) => new THREE.Vector3(...values);
 import { viewports, pose, filmPose, filmDuration } from './tour.js';
 const filmMode = new URLSearchParams(location.search).get('film') === '1';
+const MACRO_DETAIL = /地面|地坪|铺装|地形|路面|道路|广场|塔楼|双塔|北塔|南塔|钟楼|主楼|大屏|媒体|幕墙|terrain|pavement|plaza|tower|media/i;
+const MICRO_DETAIL = /展厅|橱窗|室内|桌椅|陈列|扶梯|书架|吊灯|踢脚|倒角|座椅|排水|路缘|填缝|嵌缝|轮胎|内饰|interior|trim|furniture|drain|curb/i;
 document.body.classList.toggle('film', filmMode);
 import { makeStreetLife } from './street-life.js';
 function bytes(id) {
@@ -77,13 +79,12 @@ async function createOpsEngineClient(workerCode) {
       });
     }
 
-    // Probe the worker before giving it any state-changing requests.
-    await dispatch('LIVE_GET_STOCK');
-    return { dispatch };
+    return { client: { dispatch }, initialSnapshot: await dispatch('INIT') };
   } catch {
     worker?.terminate();
     const engine = createOpsEngine();
-    return { async dispatch(action, payload) { return structuredClone(engine.dispatch(action, payload)); } };
+    const client = { async dispatch(action, payload) { return structuredClone(engine.dispatch(action, payload)); } };
+    return { client, initialSnapshot: await client.dispatch('INIT') };
   } finally {
     if (workerURL) URL.revokeObjectURL(workerURL);
   }
@@ -96,14 +97,13 @@ function getHeatNodes({ merchants, simSec, events, overrides }) {
       x, z, radius: queueGap ? 55 + Math.min(35, queueGap * 5) : isHotHub ? 68 : 50,
       pressure: Math.min(1, queueGap / (isHotHub ? 8 : 4)),
       surplus: queueGap ? 0 : Math.min(1, freeTables / Math.max(1, capacity / 4)),
+      theme: id === 'S05' || id === 'S11' || id === 'S12' ? 'mint' : undefined,
     };
   });
   const zhenghong = nodes[STORES.findIndex(store => store.id === 'S01')];
-  if (zhenghong.pressure) {
-    // Both towers rise from the podium roof. Keep a plume at each tower foot.
-    Object.assign(zhenghong, { x: 132, y: 34, z: -698, radius: 72 });
-    nodes.push({ ...zhenghong, z: -582, radius: 62 });
-  }
+  // The twin towers rise from opposite ends of the podium roof.
+  Object.assign(zhenghong, { x: 132, y: 34, z: -698, radius: 72, theme: 'amber' });
+  nodes.push({ ...zhenghong, z: -582, radius: 62 });
   const { netState } = getEnvAtTime(simSec, events, overrides);
   if (netState.jhClosed) {
     const { x, z, eastX, eastZ } = ANCHOR_MAP.A07;
@@ -118,9 +118,13 @@ function getHeatNodes({ merchants, simSec, events, overrides }) {
 }
 
 async function main() {
+  const loadStartedAt = performance.now();
   const workerPayload = byId('opsWorkerJS');
   const workerCode = workerPayload.textContent;
   workerPayload.remove();
+  const opsBoot = filmMode ? null : createOpsEngineClient(workerCode);
+  // The boot promise is awaited during UI setup after decoding and assembling the world.
+  void opsBoot?.catch(() => {});
   const canvas = byId('canvas');
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -287,14 +291,17 @@ async function main() {
   }
   const mergedSolidCache = new Map();
   function getMergedSolidMaterial(m, hasEmissive, colabAtlas) {
+    const aoMapIntensity = Math.round((m.aoMapIntensity ?? 1) * 20) / 20;
+    const lightMapIntensity = Math.round((m.lightMapIntensity ?? 1) * 20) / 20;
+    const envMapIntensity = Math.round((m.envMapIntensity ?? 1) * 10) / 10;
     const key = [
       m.side,
       m.aoMap?.uuid || '',
       m.aoMap?.channel ?? 0,
       m.lightMap?.uuid || '',
       m.lightMap?.channel ?? 0,
-      Math.round((m.aoMapIntensity ?? 1) * 1000),
-      Math.round((m.lightMapIntensity ?? 1) * 1000),
+      aoMapIntensity,
+      lightMapIntensity,
       colabAtlas || '',
       Boolean(m.userData.retailLight),
       m.userData.landmarkEmitter || '',
@@ -304,7 +311,7 @@ async function main() {
       Boolean(m.userData.mirrorAccent),
       Boolean(m.userData.mirrorSkip),
       Boolean(m.userData.bloom),
-      Math.round((m.envMapIntensity ?? 1) * 100),
+      envMapIntensity,
       Boolean(m.toneMapped),
       Boolean(m.fog),
       hasEmissive,
@@ -319,10 +326,10 @@ async function main() {
       vertexColors: true,
       side: m.side,
       aoMap: m.aoMap,
-      aoMapIntensity: m.aoMapIntensity,
+      aoMapIntensity,
       lightMap: m.lightMap,
-      lightMapIntensity: m.lightMapIntensity,
-      envMapIntensity: m.envMapIntensity,
+      lightMapIntensity,
+      envMapIntensity,
       toneMapped: m.toneMapped,
       fog: m.fog,
     });
@@ -370,19 +377,35 @@ async function main() {
     batchCenter = new THREE.Vector3();
   asset.scene.traverse((o) => {
     if (!o.isMesh || !o.visible) return;
+    const materials = [o.material].flat();
+    for (const material of materials) tagMirrorFlags(material);
+    const name = [o.name, ...materials.map(m => m.name)].join(' ');
+    let cloudName = name;
+    for (let p = o.parent; p && p !== asset.scene; p = p.parent) cloudName += ' ' + p.name;
+    const pavement = materials.some(m => m.userData.pavementReceiver);
+    if (o.isInstancedMesh) {
+      if (!o.boundingBox) o.computeBoundingBox();
+    } else if (!o.geometry.boundingBox) {
+      o.geometry.computeBoundingBox();
+    }
+    batchBox.copy(o.boundingBox ?? o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    batchBox.getSize(batchSize);
+    batchBox.getCenter(batchCenter);
+    const protect = pavement || MACRO_DETAIL.test(name) || materials.some(m => m.userData.landmarkEmitter);
+    const small = Math.max(batchSize.x, batchSize.y, batchSize.z) < 4.2 && batchSize.y < 5.5;
+    const tier = !protect && (small || MICRO_DETAIL.test(name)) ? 'micro' : 'macro';
+    const cloudClass = classifyCloudSurface(cloudName, batchBox, pavement);
+    o.userData.detailTier = tier;
+    o.userData.cloudClass = cloudClass;
     if (Array.isArray(o.material) || o.isInstancedMesh || o.isSkinnedMesh) {
-      for (const sm of [o.material].flat()) tagMirrorFlags(sm);
       others.push(o);
       return;
     }
     const m = o.material;
-    tagMirrorFlags(m);
-    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-    batchBox.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
-    batchBox.getSize(batchSize);
-    batchBox.getCenter(batchCenter);
     const zone =
-      Math.max(batchSize.x, batchSize.z) > 550
+      tier === 'micro'
+        ? `${Math.floor(batchCenter.x / 130)},${Math.floor(batchCenter.z / 130)}`
+        : Math.max(batchSize.x, batchSize.z) > 550
         ? 'global'
         : batchCenter.z < -250
           ? 'north'
@@ -439,22 +462,17 @@ async function main() {
       }
     }
 
-    const key =
-      zone +
-      '|' +
-      batchMat.uuid +
-      '|' +
-      Object.keys(g.attributes).sort().join(',');
-    if (!batches.has(key)) batches.set(key, { m: batchMat, gs: [], hasIdx: Boolean(g.index), hasNonIdx: !g.index });
+    const key = [zone, tier, cloudClass, batchMat.uuid, Object.keys(g.attributes).sort().join(',')].join('|');
+    if (!batches.has(key)) batches.set(key, { m: batchMat, gs: [], tier, cloudClass, hasIdx: false, hasNonIdx: false });
     const bucket = batches.get(key);
     if (g.index) bucket.hasIdx = true;
     else bucket.hasNonIdx = true;
     bucket.gs.push(g);
   });
   for (const bucket of batches.values()) {
-    const { m, hasIdx, hasNonIdx } = bucket;
+    const { m, tier, cloudClass, hasIdx, hasNonIdx } = bucket;
     let { gs } = bucket;
-    const castsShadow = !m.transparent && !m.userData.pavementReceiver;
+    const castsShadow = tier === 'macro' && !m.transparent && !m.userData.pavementReceiver;
     if (hasIdx && hasNonIdx) {
       gs = gs.map((g) => {
         if (!g.index) return g;
@@ -464,29 +482,22 @@ async function main() {
       });
     }
     const merged = gs.length === 1 ? gs[0] : mergeGeometries(gs, false);
-    if (!merged) {
-      for (const g of gs) {
-        g.computeBoundingSphere();
-        const ob = new THREE.Mesh(g, m);
-        ob.matrixAutoUpdate = false;
-        ob.castShadow = castsShadow;
-        ob.receiveShadow = true;
-        scene.add(ob);
-      }
-      continue;
+    for (const geometry of merged ? [merged] : gs) {
+      geometry.computeBoundingSphere();
+      const ob = new THREE.Mesh(geometry, m);
+      ob.matrixAutoUpdate = false;
+      ob.castShadow = castsShadow;
+      ob.receiveShadow = true;
+      ob.userData.detailTier = tier;
+      ob.userData.cloudClass = cloudClass;
+      scene.add(ob);
     }
-    merged.computeBoundingSphere();
-    const ob = new THREE.Mesh(merged, m);
-    ob.matrixAutoUpdate = false;
-    ob.castShadow = castsShadow;
-    ob.receiveShadow = true;
-    scene.add(ob);
-    if (gs.length > 1) for (const g of gs) g.dispose();
+    if (merged && gs.length > 1) for (const g of gs) g.dispose();
   }
   for (const o of others) {
     scene.attach(o);
     const ms = [o.material].flat();
-    o.castShadow = ms.some((m) => !m.transparent && !m.userData.pavementReceiver);
+    o.castShadow = o.userData.detailTier === 'macro' && ms.some((m) => !m.transparent && !m.userData.pavementReceiver);
     o.receiveShadow = true;
   }
   renderer.shadowMap.needsUpdate = true;
@@ -500,8 +511,16 @@ async function main() {
   let opsController, opsOverlay, pointCloud, streetGuide;
   const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const prepared = new Set();
+  const microMeshes = [];
+  scene.updateMatrixWorld(true);
   scene.traverse(object => {
     if (!object.isMesh) return;
+    if (object.userData.detailTier === 'micro') {
+      const source = object.isInstancedMesh ? object : object.geometry;
+      if (!source.boundingSphere) source.computeBoundingSphere();
+      const sphere = source.boundingSphere.clone().applyMatrix4(object.matrixWorld);
+      microMeshes.push({ object, sphere, visible: object.visible });
+    }
     for (const material of [object.material].flat()) {
       if (prepared.has(material)) continue;
       prepared.add(material);
@@ -511,7 +530,6 @@ async function main() {
       atmosphere.bind(material);
     }
   });
-  scene.updateMatrixWorld(true);
   atmosphere.setEntrance(captureEntrance(THREE, renderer, scene));
   const wet = createWetReflections(THREE, scene, renderer, filmMode);
   const weather=createWeather(scene,washers);
@@ -536,7 +554,7 @@ async function main() {
       setTreeLights(atmosphere.night.value);
       lastTimeKey=key;
     }
-    if (!pointCloud?.isEffectivelyActive() && key !== lastFogTimeKey) {
+    if (key !== lastFogTimeKey) {
       const i = Math.floor(key);
       scene.fog.color.copy(fogColors[i]).lerp(fogColors[Math.min(i + 1, 3)], key - i);
       lastFogTimeKey = key;
@@ -564,7 +582,7 @@ async function main() {
       external=false; liveClock=now; dirty=true;
     });
   }
-  const { composer, ao, bloom } = buildPipeline(renderer, scene, camera);
+  const { composer, renderPass, scanPass, ao, bloom } = buildPipeline(renderer, scene, camera);
   const profile = new URLSearchParams(location.search).has('profile');
   if (profile) {
     renderer.info.autoReset = false;
@@ -576,6 +594,8 @@ async function main() {
           .getParameter(renderer.getContext().RENDERER);
       },
       get renderScale() { return composer.renderTarget1.width / renderer.domElement.width; },
+      get mode() { return !renderPass.enabled ? 'pointcloud' : scanPass.enabled ? 'sweep' : 'cinema'; },
+      loadMs: null,
       get environment() { return {time:lastTimeKey,night:atmosphere.night.value,wet:wetness,rain:drizzle,density:scene.fog.density,mirror:wet.mix,captures:wet.captures,drops:weather.count,programs:renderer.info.programs.length}; },
       ao,
       bloom,
@@ -599,28 +619,44 @@ async function main() {
     const now=performance.now();
     updateEnvironment(now);
     const night=atmosphere.night.value;
-    streetLife.update(streetTime,night,wetness,drizzle);
+    const altitude = camera.position.y;
+    const forceFullDetail = filmMode || external;
+    const cloudMode = forceFullDetail ? 'off'
+      : pointCloud?.isFullyActive() ? 'direct' : pointCloud?.isSweeping() ? 'sweep' : 'off';
+    for (const { object, sphere, visible } of microMeshes) {
+      const nearby = altitude > 50 || sphere.center.distanceToSquared(camera.position) < (260 + sphere.radius) ** 2;
+      const show = visible && (forceFullDetail || (altitude < 110 && nearby));
+      if (object.visible !== show) object.visible = show;
+    }
+    streetLife.update(streetTime, night, wetness, drizzle, camera.position, forceFullDetail);
     updateLandmarks(streetTime,night);
     updateColabGI(night);
-    updateShadows();
     atmosphere.update(camera);
     // At aerial distance the road, paint and reflection layers are centimetres apart.
     // Tighten depth precision only once the viewer has cleared the tallest core roof.
-    const altitude=camera.position.y;
     const nearest=Math.min(24,Math.max(.025,Math.min(.32,lastRange/1050),(altitude-210)*.037));
-    if(Math.abs(camera.near-nearest)>.002){camera.near=nearest;camera.updateProjectionMatrix();}
+    const targetFar = forceFullDetail ? 26000 : altitude < 35 ? 4200 : altitude < 140 ? 9500 : 18000;
+    if (Math.abs(camera.near - nearest) > .002 || Math.abs(camera.far - targetFar) > 500) {
+      camera.near = nearest;
+      camera.far = targetFar;
+      camera.updateProjectionMatrix();
+    }
     renderer.toneMappingExposure=1.02+.25*THREE.MathUtils.smoothstep(altitude,180,800);
     camera.updateMatrixWorld();
     const blend=1-Math.exp(-Math.min(80,now-lastAOTime)/95);
     lastAOTime=now;
     ao.blendIntensity=external ? fullAO : THREE.MathUtils.lerp(ao.blendIntensity,aoTarget,blend);
     if(Math.abs(ao.blendIntensity-aoTarget)<.002) ao.blendIntensity=aoTarget;
-    ao.enabled = altitude < 265 && ao.blendIntensity > .002;
-    const weatherTime=external || playStart!==null ? streetTime : now/1000;
-    const aerial = altitude > 120 || pointCloud?.isEffectivelyActive();
-    const streetRain = aerial ? 0 : drizzle;
-    weather.update(weatherTime, streetRain, night, primingWeather && !aerial);
-    wet.update(camera,streetTime,streetLife.vehiclePoses,wetness,drizzle,night,weatherTime);
+    ao.enabled = altitude < 135 && ao.blendIntensity > .002 &&
+      (forceFullDetail || !pointCloud?.isEffectivelyActive());
+    scanPass.setState({ mode: cloudMode, pointCloud, camera });
+    if (cloudMode !== 'direct') {
+      updateShadows();
+      const weatherTime = external || playStart !== null ? streetTime : now / 1000;
+      const aerial = altitude > 120 || cloudMode === 'sweep';
+      weather.update(weatherTime, aerial ? 0 : drizzle, night, primingWeather && !aerial);
+      wet.update(camera, streetTime, streetLife.vehiclePoses, wetness, drizzle, night, weatherTime);
+    }
     for (const { id, el, p } of pins) {
       el.hidden = selected !== 'all';
       if (el.hidden) continue;
@@ -663,8 +699,10 @@ async function main() {
     '(prefers-reduced-motion: reduce)',
   ).matches;
   function setLivePose(p) {
-    camera.fov = p.fov;
-    camera.updateProjectionMatrix();
+    if (camera.fov !== p.fov) {
+      camera.fov = p.fov;
+      camera.updateProjectionMatrix();
+    }
     camera.position.copy(p.eye);
     lookReference.copy(p.aim);
     camera.lookAt(p.aim);
@@ -760,8 +798,10 @@ async function main() {
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight, false);
-    composer.setPixelRatio(Math.min(devicePixelRatio, 2) * currentScale);
+    const pixelRatio = Math.min(devicePixelRatio, 2) * currentScale;
+    composer.setPixelRatio(pixelRatio);
     composer.setSize(innerWidth, innerHeight);
+    pointCloud?.setRenderQuality({ pixelRatio });
     dirty = true;
     if (external && window.modelReady) {
       render(streetTime);
@@ -821,6 +861,8 @@ async function main() {
     lastRange = 48,
     initialized = false;
   const upAxis = new THREE.Vector3(0, 1, 0);
+  const groundPoint = new THREE.Vector3(), gestureAnchor = new THREE.Vector3(), eyeDirection = new THREE.Vector3();
+  const gesturePlane = new THREE.Plane();
   function cast(x, y) {
     const rect = canvas.getBoundingClientRect();
     camera.updateMatrixWorld();
@@ -883,13 +925,12 @@ async function main() {
       intersect(carBox,carTransform.matrix,carInverse.copy(carTransform.matrix).invert(),null);
     }
     return Number.isFinite(nearest)
-      ? {point:picker.ray.at(nearest,new THREE.Vector3()),distance:nearest,upward}
+      ? {point:picker.ray.at(nearest,groundPoint),distance:nearest,upward}
       : null;
   }
   function updateManual() {
     const referenceDistance = Math.min(600, Math.max(0.1, lastRange));
-    lookReference
-      .copy(camera.getWorldDirection(new THREE.Vector3()))
+    camera.getWorldDirection(lookReference)
       .multiplyScalar(referenceDistance)
       .add(camera.position);
     const nextNear = THREE.MathUtils.clamp(
@@ -911,27 +952,22 @@ async function main() {
     byId('jumps').open = false;
   }
   function shiftCamera(delta) {
-    const next = camera.position.clone().add(delta);
+    const next = camera.position.add(delta);
     next.y = Math.max(0.17, Math.min(8400, next.y));
     next.x = THREE.MathUtils.clamp(next.x, -10500, 10500);
     next.z = THREE.MathUtils.clamp(next.z, -10500, 10500);
-    camera.position.copy(next);
     updateManual();
   }
   function anchorAt(e, kind) {
     const hit = groundHit(e.clientX, e.clientY);
     const dist = hit ? hit.distance : lastRange;
-    const anchor = hit
-      ? hit.point.clone()
-      : picker.ray.at(dist, new THREE.Vector3());
-    const eyeDir = camera.getWorldDirection(new THREE.Vector3());
-    let normal = eyeDir;
-    if (kind === 'pan' && hit?.upward && Math.abs(picker.ray.direction.y) > .19)
-      normal = upAxis;
+    const anchor = hit ? gestureAnchor.copy(hit.point) : picker.ray.at(dist, gestureAnchor);
+    const horizontalPan = kind === 'pan' && hit?.upward && Math.abs(picker.ray.direction.y) > .19;
+    const normal = horizontalPan ? upAxis : camera.getWorldDirection(eyeDirection);
     return {
       kind,
       anchor,
-      plane: new THREE.Plane().setFromNormalAndCoplanarPoint(normal, anchor),
+      plane: gesturePlane.setFromNormalAndCoplanarPoint(normal, anchor),
       dist,
       x: e.clientX,
       y: e.clientY,
@@ -1220,14 +1256,15 @@ async function main() {
 
   size();
   if (!filmMode) {
-    const engineClient = await createOpsEngineClient(workerCode);
-    pointCloud = createPointCloudController(scene, () => scene.children, scene.background);
+    const { client: engineClient, initialSnapshot } = await opsBoot;
+    pointCloud = createPointCloudController(scene, () => scene.children);
     opsOverlay = createOpsOverlay(scene, camera, {
       labelsLayer: byId('opsLabelsLayer'),
       leaderSvg: byId('opsLeaderSvg'),
       tagList: byId('opsTagList'),
       onSelectEntity: ({ id }) => opsController.selectEntity(id),
     });
+    pointCloud.setOverlayRoot(opsOverlay.root);
     streetGuide = createStreetGuide(scene, camera, {
       isDragging: () => Boolean(handling) || selected !== 'free' || playStart !== null,
       setExternalPose: (eye, aim, fov) => setLivePose({ eye, aim, fov }),
@@ -1303,7 +1340,7 @@ async function main() {
         setGuidePaused: (flag) => streetGuide.setPaused(flag),
       },
     });
-    await opsController.init();
+    await opsController.init(initialSnapshot);
   }
   for (const k of Object.keys(viewports)) byId(k).onclick = () => preset(k);
 
@@ -1323,13 +1360,14 @@ async function main() {
   function applyComposerScale(nextScale) {
     if (nextScale === currentScale) return;
     currentScale = nextScale;
-    composer.setPixelRatio(Math.min(devicePixelRatio, 2) * currentScale);
+    const pixelRatio = Math.min(devicePixelRatio, 2) * currentScale;
+    composer.setPixelRatio(pixelRatio);
     composer.setSize(innerWidth, innerHeight);
+    pointCloud?.setRenderQuality({ pixelRatio });
     dirty = true;
   }
-  function motionBudget(now) {
+  function motionBudget(now, moving) {
     if (filmMode || reduceMotion || document.hidden) return;
-    const moving = handling || move || playStart !== null || timeControl.active(now) || weatherControl.active(now) || drizzle>0;
     if (!moving) {
       elapsed = measured = 0;
       if ((aoTarget !== fullAO || scaleTarget !== 1) && now - movingAt > 260) {
@@ -1349,7 +1387,7 @@ async function main() {
     elapsed += delta;
     if (++measured < 22) return;
     const avg = elapsed / measured;
-    if (avg > 24 && aoTarget === 0) scaleTarget = 0.78;
+    if (avg > 28 && aoTarget === 0) scaleTarget = 0.8;
     else if (avg > 17.8) aoTarget = 0;
     applyComposerScale(scaleTarget);
     elapsed = measured = 0;
@@ -1357,20 +1395,22 @@ async function main() {
   function updateOps(now, dt) {
     if (!opsController) return;
     opsController.tick(dt);
+    const wasMoving = streetGuide.isActive() || pointCloud.isSweeping();
     streetGuide.update(dt);
-    const cloudWasActive = pointCloud.isEffectivelyActive();
-    pointCloud.update(now / 1000, camera, dt);
-    if (cloudWasActive || pointCloud.isEffectivelyActive() || streetGuide.isActive() ||
-        now - prevRender >= 1000 / 30) dirty = true;
+    pointCloud.update(now / 1000, camera);
+    if (wasMoving || pointCloud.isSweeping()) dirty = true;
   }
   let lastOpsNow = performance.now();
+  let idleDeadline = 0;
+  const minInterval = 41;
+  const transitionPose = { eye: new THREE.Vector3(), aim: new THREE.Vector3(), fov: camera.fov };
   function animate(now) {
     requestAnimationFrame(animate);
     const dt = Math.min(0.1, Math.max(0, (now - lastOpsNow) / 1000));
     lastOpsNow = now;
     if (external) return;
-    motionBudget(now);
     if (playStart !== null) {
+      motionBudget(now, true);
       if (!document.hidden) updateOps(now, dt);
       const t = (now - playStart) / 1000;
       if (t >= filmDuration) {
@@ -1384,11 +1424,10 @@ async function main() {
     if (move) {
       const t = THREE.MathUtils.clamp((now - move.start) / 1200, 0, 1);
       const s = t * t * (3 - 2 * t);
-      setLivePose({
-        eye: move.fromEye.clone().lerp(move.eye, s),
-        aim: move.fromAim.clone().lerp(move.aim, s),
-        fov: THREE.MathUtils.lerp(move.fromFov, move.fov, s),
-      });
+      transitionPose.eye.lerpVectors(move.fromEye, move.eye, s);
+      transitionPose.aim.lerpVectors(move.fromAim, move.aim, s);
+      transitionPose.fov = THREE.MathUtils.lerp(move.fromFov, move.fov, s);
+      setLivePose(transitionPose);
       if (t >= 1) move = null;
     }
     if (document.hidden) {
@@ -1400,14 +1439,18 @@ async function main() {
       // Keep traffic and media in real time even during an uninterrupted drag.
       streetTime += Math.max(0, Math.min((now - liveClock) / 1000, 0.25));
       liveClock = now;
-      if (handling || now - prevRender > (selected === 'all' ? 80 : 32)) dirty = true;
     }
+    const moving = handling || move || timeControl.active(now) || weatherControl.active(now) ||
+      streetGuide?.isActive() || pointCloud?.isSweeping();
+    motionBudget(now, moving);
     // Sample the settling frame even after the transition deadline or in reduced-motion mode.
-    const environmentMoving=timeControl.active(prevRender) || weatherControl.active(prevRender) || drizzle>0;
-    if ((dirty || environmentMoving) && now - prevRender > (environmentMoving ? 0 : 8)) {
+    const environmentMoving = timeControl.active(prevRender) || weatherControl.active(prevRender);
+    if (moving || (now >= idleDeadline && (dirty || !reduceMotion || environmentMoving))) {
       draw();
       prevRender = now;
       dirty = false;
+      // Keep the idle phase across display refreshes so a 60 Hz panel averages 24 Hz.
+      idleDeadline = moving || now - idleDeadline > minInterval ? now + minInterval : idleDeadline + minInterval;
     }
   }
   draw();
@@ -1441,8 +1484,33 @@ async function main() {
     dirty=false;
   };
   window.filmDuration = filmDuration;
+  if (profile) window.twinBench.loadMs = performance.now() - loadStartedAt;
   window.modelReady = true;
   if (filmMode) window.renderFilm(0);
+  else {
+    const warmups = [
+      () => {
+        pointCloud.warmup(renderer, camera, composer.readBuffer);
+        scanPass.warmup(renderer, composer.writeBuffer, composer.readBuffer, camera);
+        return true;
+      },
+      () => atmosphere.warmupMaps(1),
+      () => { wet.warmup(); return true; },
+    ];
+    const idle = globalThis.requestIdleCallback
+      ? callback => requestIdleCallback(callback, { timeout: 1000 })
+      : callback => setTimeout(callback, 50);
+    function warmNext() {
+      try {
+        if (warmups[0]()) warmups.shift();
+      } catch (error) {
+        warmups.shift();
+        console.warn('漫游预热失败', error);
+      }
+      if (warmups.length) idle(warmNext);
+    }
+    idle(warmNext);
+  }
   requestAnimationFrame(animate);
 }
 window.modelReady = false;

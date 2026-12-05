@@ -1,9 +1,9 @@
 import { roadLayout } from './road-layout.js';
 import { bindWetSurface } from './wet-reflections.js';
 
-// Albedo, microsurface and height derive from the same 1K aggregate field. The maps repeat in model-space metres through the source UVs.
+// Albedo, microsurface and height derive from the same 512 px aggregate field. The maps repeat in model-space metres through the source UVs.
 function surfaceMaps(T, type, sample, nativeNormal) {
-  const n = 1024,
+  const n = 512,
     w = type === 'asphalt',
     pixels = n * n * 4;
   let photo = null,
@@ -48,8 +48,8 @@ function surfaceMaps(T, type, sample, nativeNormal) {
     const a = (2 * Math.PI * i) / n;
     const s = Math.sin(a);
     sine[i] = s;
-    sine18[i] = Math.round(18 * s) + 1024;
-    sine29[i] = Math.round(29 * s) + 1024;
+    sine18[i] = Math.round(9 * s) + n;
+    sine29[i] = Math.round(14.5 * s) + n;
     if (w) {
       cos4x[i] = Math.cos(2 * a);
       sin4x[i] = Math.sin(2 * a);
@@ -67,22 +67,22 @@ function surfaceMaps(T, type, sample, nativeNormal) {
       s18y = sine18[y],
       cSy = cosSy[y],
       sSy = sinSy[y],
-      yTileBand = y % 512 < 3,
-      yTileShiftBand = (y + 256) % 512 < 3;
+      yTileBand = y % 256 < 2,
+      yTileShiftBand = (y + 128) % 256 < 2;
     for (let x = 0; x < n; x++) {
       const k = (rowOff + x) * 4,
         noise = random(),
         q = random(),
         fleck = (noise - 0.5) * 20 + (q - 0.48) * 7;
       const veins =
-        sine[(x * 2 + s18y) & 1023] * 0.58 +
-        sine[(y + sine29[x]) & 1023] * 0.42;
+        sine[(x * 2 + s18y) & 511] * 0.58 +
+        sine[(y + sine29[x]) & 511] * 0.42;
       let track = 0;
       if (w) {
         const c = cos4x[x] * cSy - sin4x[x] * sSy;
         if (c > 0.52) track = (c - 0.52) / 0.48;
       }
-      const tileLine = !w && (x % 512 < 3 || (x > 511 ? yTileShiftBand : yTileBand));
+      const tileLine = !w && (x % 256 < 2 || (x > 255 ? yTileShiftBand : yTileBand));
       const delta =
         fleck * fleckScale +
         veins * 2.5 -
@@ -125,18 +125,18 @@ function surfaceMaps(T, type, sample, nativeNormal) {
       alData[k + 3] = roughData[k + 3] = reliefData[k + 3] = 255;
     }
   }
-  const inv222 = 1 / 222,
+  const gradientScale = n / (1024 * 222),
     inv127 = 1 / 127.5;
   for (let y = 0; y < n; y++) {
     const rowOff = y * n,
-      nextRowOff = ((y + 1) & 1023) * n;
+      nextRowOff = ((y + 1) & 511) * n;
     for (let x = 0; x < n; x++) {
       const k = (rowOff + x) * 4,
-        kx = (rowOff + ((x + 1) & 1023)) * 4,
+        kx = (rowOff + ((x + 1) & 511)) * 4,
         ky = (nextRowOff + x) * 4,
         hk = reliefData[k];
-      const nx = (original ? original[k] * inv127 - 1 : 0) + (hk - reliefData[kx]) * inv222;
-      const ny = (original ? original[k + 1] * inv127 - 1 : 0) + (hk - reliefData[ky]) * inv222;
+      const nx = (original ? original[k] * inv127 - 1 : 0) + (hk - reliefData[kx]) * gradientScale;
+      const ny = (original ? original[k + 1] * inv127 - 1 : 0) + (hk - reliefData[ky]) * gradientScale;
       const nz = original ? Math.max(0.14, original[k + 2] * inv127 - 1) : 1;
       const inv = 1 / Math.hypot(nx, ny, nz);
       normData[k] = ((nx * inv + 1) * 127.5) | 0;
@@ -467,30 +467,33 @@ export function addRoads(T, asset, scene) {
       }
     }
   }
-  function metroSign(label) {
-    const c = document.createElement('canvas');
-    c.width = 768;
-    c.height = 128;
-    const g = c.getContext('2d');
+  const signWidth = 512, signRowHeight = 64;
+  const signAtlas = document.createElement('canvas');
+  signAtlas.width = signWidth;
+  signAtlas.height = signRowHeight * roadLayout.subway.length;
+  const signContext = signAtlas.getContext('2d');
+  signContext.font = 'bold 35px "Microsoft YaHei",sans-serif';
+  signContext.textAlign = 'center';
+  signContext.textBaseline = 'middle';
+  for (const [row, [, , , name, ref]] of roadLayout.subway.entries()) {
+    const y = row * signRowHeight;
+    const g = signContext;
     g.fillStyle = '#264059';
-    g.fillRect(0, 0, 768, 128);
+    g.fillRect(0, y, signWidth, signRowHeight);
     g.fillStyle = '#d44846';
-    g.fillRect(0, 0, 18, 128);
+    g.fillRect(0, y, 12, signRowHeight);
     g.fillStyle = '#e6f1f0';
-    g.font = 'bold 69px "Microsoft YaHei",sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(label, 391, 65, 722);
-    const tex = new T.CanvasTexture(c);
-    tex.colorSpace = T.SRGBColorSpace;
-    return mk(0xffffff, 0.51, 0.1, {
-      map: tex,
-      emissive: 0x5b6768,
-      emissiveMap: tex,
-      emissiveIntensity: 0.51,
-    });
+    g.fillText(name + '  ' + ref + '口', 261, y + 32.5, 481);
   }
-  for (const [x, z, a, name, ref] of roadLayout.subway) {
+  const signTexture = new T.CanvasTexture(signAtlas);
+  signTexture.colorSpace = T.SRGBColorSpace;
+  const signMaterial = mk(0xffffff, 0.51, 0.1, {
+    map: signTexture,
+    emissive: 0x5b6768,
+    emissiveMap: signTexture,
+    emissiveIntensity: 0.51,
+  });
+  for (const [row, [x, z, a]] of roadLayout.subway.entries()) {
     const H = 3.62,
       W = 3.29,
       L = 7.84,
@@ -522,9 +525,15 @@ export function addRoads(T, asset, scene) {
       beam(chrome, f(-1.64, d, H + 0.18), f(1.64, d, H + 0.18), 0.102);
     const q = f(0, -3.87, H - 0.22);
     place(cube, iron, q[0], q[1], q[2], W, 0.46, 0.13, a);
-    const panel = metroSign(name + '  ' + ref + '口');
+    const panel = new T.PlaneGeometry(3.07, 0.44);
+    const uv = panel.attributes.uv;
+    const vMin = 1 - ((row + 1) * signRowHeight - 0.5) / signAtlas.height;
+    const vMax = 1 - (row * signRowHeight + 0.5) / signAtlas.height;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setY(i, uv.getY(i) * (vMax - vMin) + vMin);
+    }
     for (const end of [-1, 1]) {
-      const sign = new T.Mesh(new T.PlaneGeometry(3.07, 0.44), panel);
+      const sign = new T.Mesh(panel, signMaterial);
       const c = f(0, end * 3.96, H - 0.22);
       sign.position.set(...c);
       sign.rotation.y = a + (end < 0 ? Math.PI : 0);
@@ -539,7 +548,8 @@ export function addRoads(T, asset, scene) {
     for (let i = 0; i < ms.length; i++) mesh.setMatrixAt(i, ms[i]);
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
-    mesh.castShadow = !m.transparent && m !== paint[0] && m !== paint[1];
+    mesh.userData.detailTier = 'micro';
+    mesh.castShadow = geo === pole && m === chrome;
     mesh.receiveShadow = !m.transparent;
     group.add(mesh);
   }

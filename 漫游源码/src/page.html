@@ -44,7 +44,7 @@
     <span class="ops-sep" aria-hidden="true"></span>
     <button type="button" class="ops-tool-btn" id="opsRenderModeBtn" title="切换实景蓝调与全局混合 LiDAR 点云">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3 2.5 7 10 11l7.5-4L10 3Z"/><path d="M2.5 10.5 10 14.5l7.5-4M2.5 14 10 18l7.5-4"/></svg>
-      <span class="ops-mode-split"><span class="ops-mode-part is-on" id="opsRenderCinema">实景</span><span class="ops-mode-div">|</span><span class="ops-mode-part" id="opsRenderCloud">点云</span></span>
+      <span class="ops-mode-split"><span class="ops-mode-part is-on" id="opsRenderCinema">实景</span><span class="ops-mode-div" aria-hidden="true"></span><span class="ops-mode-part" id="opsRenderCloud">点云</span></span>
     </button>
     <span class="ops-sep" aria-hidden="true"></span>
     <div class="ops-pop-wrap">
@@ -116,7 +116,9 @@
       </div>
       <div class="ops-head-right">
         <span class="ops-delta-pill tnum" id="opsHeroDelta">+17.8pp</span>
-        <button type="button" class="ops-icon-btn" id="opsCollapseBtn" title="收起/展开面板" aria-expanded="true">▾</button>
+        <button type="button" class="ops-icon-btn" id="opsCollapseBtn" title="收起/展开面板" aria-expanded="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+        </button>
       </div>
     </div>
 
@@ -140,10 +142,10 @@
       </div>
 
       <div class="ops-chips" id="opsEventChips" aria-label="突发情景事件">
-        <button type="button" class="ops-chip is-active" data-event="drizzle"><span>18:35</span><span>细雨</span></button>
-        <button type="button" class="ops-chip is-active" data-event="jhClosure"><span>18:50</span><span>封控</span></button>
-        <button type="button" class="ops-chip is-active" data-event="metroPulse"><span>19:20</span><span>脉冲</span></button>
-        <button type="button" class="ops-chip is-active" data-event="mallClosing"><span>21:15</span><span>闭店</span></button>
+        <button type="button" class="ops-chip is-active is-triggered" data-event="drizzle" aria-pressed="true"><span>✓ 18:35</span><span>细雨</span></button>
+        <button type="button" class="ops-chip is-active is-armed" data-event="jhClosure" aria-pressed="true"><span>18:50</span><span>封控</span></button>
+        <button type="button" class="ops-chip is-active is-armed" data-event="metroPulse" aria-pressed="true"><span>19:20</span><span>脉冲</span></button>
+        <button type="button" class="ops-chip is-active is-armed" data-event="mallClosing" aria-pressed="true"><span>21:15</span><span>闭店</span></button>
       </div>
 
       <button type="button" class="ops-cta" id="opsSwapBtn">⇄ 查看 3D 置换链</button>
@@ -154,7 +156,7 @@
           <button type="button" class="ops-icon-btn" id="opsSwapCloseBtn" title="关闭">✕</button>
         </div>
         <div class="ops-swap-meta" id="opsSwapSummary"></div>
-        <button type="button" class="ops-cta is-secondary" id="opsCounterfactualBtn">反事实校验：强制把 S03 给 A 组</button>
+        <button type="button" class="ops-cta is-secondary" id="opsCounterfactualBtn">反事实校验：强制把正弘 B1 给 A 组</button>
         <div class="ops-swap-cf" id="opsCounterfactualOut" hidden></div>
       </div>
 
@@ -248,6 +250,10 @@
   <div class="ops-slider-wrap">
     <div class="ops-time-pill tnum" id="opsTimePill">18:35</div>
     <input id="opsTimeSlider" type="range" min="57600" max="82800" step="60" value="66900" aria-label="仿真时刻">
+    <button type="button" class="ops-tick-btn" style="left: 36.90%" data-jump-sec="66900" title="跳至 18:35 突发细雨"></button>
+    <button type="button" class="ops-tick-btn" style="left: 40.48%" data-jump-sec="67800" title="跳至 18:50 关虎屯 J/H 封控"></button>
+    <button type="button" class="ops-tick-btn" style="left: 47.62%" data-jump-sec="69600" title="跳至 19:20 东风路地铁脉冲"></button>
+    <button type="button" class="ops-tick-btn" style="left: 75.00%" data-jump-sec="76500" title="跳至 21:15 双 Mall 闭店接力"></button>
   </div>
   <span class="ops-time-end tnum">23:00</span>
   <button type="button" class="ops-speed-btn tnum" id="opsSpeedBtn" title="切换仿真倍速">1× ▾</button>

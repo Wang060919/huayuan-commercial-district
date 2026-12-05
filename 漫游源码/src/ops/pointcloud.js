@@ -2,455 +2,559 @@ import * as THREE from 'three';
 import { groundYAt } from './network.js';
 
 const MAX_HEAT_NODES = 16;
-const POINT_COUNT = 54400;
+const POINT_COUNT = 65000;
 const SCAN_SECONDS = 0.85;
-const ACTIVE_THRESHOLD = 0.005;
 const EXCLUDED = /TwinFlow_|步行者|足底接触影|车体|灯面|SkyDome|细雨|湿雾|水膜|动态信号|车流|(?:^|[^a-z])(?:rain|mist|drizzle|sedan|suv|bus|hero)/i;
+const INTERIORS = /展厅|橱窗|室内|桌椅|陈列|扶梯|书架|吊灯|踢脚|倒角|座椅|轮胎|内饰|leather|interior|Colab_GI_Carrier/i;
+const LANDMARKS = /双塔|正弘.*塔楼|国贸.*(?:360.*塔|北塔|南塔|塔楼)|钟楼/;
+const LUMA = new THREE.Vector3(0.2126, 0.7152, 0.0722);
 
-const colorLiteral = hex => {
+function linearColor(hex) {
   const { r, g, b } = new THREE.Color(hex);
   return `vec3(${r.toFixed(6)}, ${g.toFixed(6)}, ${b.toFixed(6)})`;
-};
+}
 
 const palette = {
-  body: colorLiteral(0x202d42),
-  silver: colorLiteral(0xcbd5e1),
-  white: colorLiteral(0xe2e8f0),
-  ice: colorLiteral(0xbae6fd),
-  fog: colorLiteral(0x34465f),
-  zenith: colorLiteral(0x162033),
-  horizon: colorLiteral(0x475569),
-  amber: colorLiteral(0xfde047),
-  coral: colorLiteral(0xfb7185),
-  mint: colorLiteral(0x34d399),
+  ink: linearColor(0x070d1a),
+  navy: linearColor(0x101d32),
+  slate: linearColor(0x1c2d4a),
+  silver: linearColor(0xf1f5f9),
+  ice: linearColor(0x7dd3fc),
+  zenith: linearColor(0x0a1222),
+  upper: linearColor(0x1b273d),
+  horizon: linearColor(0x5e4f5c),
+  warmHorizon: linearColor(0x745a62),
+  amber: linearColor(0xfbbf24),
+  coral: linearColor(0xfb7185),
+  mint: linearColor(0x34d399),
 };
 
-const colorVertex = `
-  vCloudTint = vec3(1.0);
-  #if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
-    vCloudTint *= vec3(color);
-  #endif
-  #ifdef USE_INSTANCING_COLOR
-    vCloudTint *= instanceColor;
-  #endif
-`;
+export function classifyCloudSurface(name, bounds, pavement = false) {
+  if (EXCLUDED.test(name) || INTERIORS.test(name)) return -1;
+  if (pavement || (bounds.max.y <= 1.2 && bounds.max.y - bounds.min.y <= 2.4)) return 0;
+  if (/远城区|研究区外/.test(name)) return 1;
+  return bounds.max.y > 45 || LANDMARKS.test(name) ? 3 : 2;
+}
 
-const surfaceVaryings = `
-  varying vec3 vCloudWorld;
-  varying vec3 vCloudTint;
-`;
+function skyDome() {
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(9200, 32, 18), new THREE.ShaderMaterial({
+    name: 'TwinFlow_LiDAR_Sky',
+    side: THREE.BackSide,
+    depthWrite: false,
+    toneMapped: false,
+    vertexShader: `
+      varying vec3 vDirection;
+      void main() {
+        vDirection = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position.z = gl_Position.w;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vDirection;
+      void main() {
+        vec3 d = normalize(vDirection);
+        float west = clamp(-d.x * 0.48 - d.z * 0.2 + 0.46, 0.0, 1.0);
+        vec3 horizon = mix(${palette.horizon}, ${palette.warmHorizon}, west);
+        vec3 blue = mix(${palette.upper}, ${palette.zenith}, smoothstep(0.14, 0.91, d.y));
+        gl_FragColor = vec4(mix(blue, horizon, exp(-abs(d.y) * 8.5)), 1.0);
+      }
+    `,
+  }));
+  mesh.name = 'TwinFlow_LiDAR_Sky';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 5000;
+  return mesh;
+}
 
-const surfaceFragment = `
-  ${surfaceVaryings}
-  uniform float uScanProgress;
-  uniform float uModeMix;
-  uniform float uScanActive;
-  uniform float uDotSpacing;
+function surfaceMaterial(uniforms) {
+  return new THREE.ShaderMaterial({
+    name: 'TwinFlow_LiDAR_Surface',
+    uniforms,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+    vertexShader: `
+      attribute float aCloudClass, aCloudLuma;
+      varying vec3 vCloudWorld, vCloudNormal;
+      varying float vCloudClass, vCloudLuma;
+      void main() {
+        vCloudWorld = position;
+        vCloudNormal = normal;
+        vCloudClass = aCloudClass;
+        vCloudLuma = aCloudLuma;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec4 uHeatPos[${MAX_HEAT_NODES}], uHeatMeta[${MAX_HEAT_NODES}];
+      uniform sampler2D uFringeRoadGlow;
+      uniform float uFringeRadius, uHasRoadGlow, uDotSpacing;
+      varying vec3 vCloudWorld, vCloudNormal;
+      varying float vCloudClass, vCloudLuma;
 
-  float cloudScanPosition(vec3 p) {
-    return clamp((p.z + p.x * 0.22 + 5750.0) / 11500.0, 0.0, 1.0);
+      float lattice(vec2 cell, float radius) {
+        vec2 footprint = fwidth(cell);
+        float frequency = max(footprint.x, footprint.y);
+        float feather = clamp(frequency * 0.5, 0.015, 0.31);
+        float dotRadius = length(fract(cell) - 0.5);
+        float dotMask = 1.0 - smoothstep(max(0.0, radius - feather), radius + feather, dotRadius);
+        return mix(dotMask, radius * radius * 3.14159, smoothstep(0.42, 1.28, frequency));
+      }
+
+      float vein(float d, float width) {
+        float aa = max(0.16, fwidth(d) * 0.55);
+        return 1.0 - smoothstep(width, width + aa, abs(d));
+      }
+
+      vec3 roads(vec2 p) {
+        vec3 survey = vec3(0.0);
+        vec2 uv = vec2(0.5 + p.x / (2.0 * uFringeRadius), 0.5 - p.y / (2.0 * uFringeRadius));
+        if (uHasRoadGlow > 0.5 && all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+          survey = texture2D(uFringeRoadGlow, uv).rgb;
+        }
+        float crossStreet = 1.0 - smoothstep(485.0, 610.0, abs(p.x));
+        float corridor = smoothstep(-1100.0, -885.0, p.y) * (1.0 - smoothstep(720.0, 975.0, p.y));
+        float eastWest = vein(abs(p.y + 759.0 - 0.185 * (p.x - 244.0)) - 5.0, 0.85)
+          + vein(abs(p.y + 262.0 + 0.045 * min(0.0, p.x - 245.0)) - 4.2, 0.69)
+          + vein(abs(p.y - 393.0 - 0.025 * (p.x - 244.0)) - 11.0, 0.86)
+          + vein(abs(p.y - 699.0 + 0.006 * (p.x - 245.0)) - 4.5, 0.72);
+        float offset = abs(p.x - 244.0 + 0.004 * p.y);
+        float gold = corridor * (1.6 * vein(offset - 8.8, 0.95) + 0.65 * vein(offset - 5.4, 0.6));
+        float blue = corridor * vein(offset - 12.7, 0.68) * 0.75;
+        return survey * vec3(1.55, 1.04, 0.62) + ${palette.amber} * (gold + eastWest * crossStreet)
+          + ${palette.ice} * blue;
+      }
+
+      vec3 heatWash(vec3 world, vec3 normal) {
+        vec3 light = vec3(0.0);
+        for (int i = 0; i < ${MAX_HEAT_NODES}; i++) {
+          vec4 hp = uHeatPos[i], hm = uHeatMeta[i];
+          if (hm.w < 0.5) continue;
+          vec3 delta = hp.xyz - world;
+          vec3 stretch = delta * vec3(1.0, 1.28, 1.0);
+          float d2 = dot(stretch, stretch), reach = hp.w * 1.2;
+          if (d2 >= reach * reach) continue;
+          float dist = sqrt(d2);
+          float falloff = 1.0 - smoothstep(0.0, reach, dist);
+          float facing = 0.36 + 0.64 * max(0.0, dot(normal, delta / max(length(delta), 0.01)));
+          float hot = hm.w < 1.5 ? max(0.52, hm.x) : hm.w < 2.5 ? 0.0 : max(hm.x, hm.z);
+          float intensity = max(hot, hm.w > 1.5 && hm.w < 2.5 ? max(0.47, hm.y) : hm.y);
+          vec3 hue = hot > 0.0
+            ? mix(${palette.amber}, ${palette.coral}, smoothstep(0.1, 0.9, dist / hp.w) * 0.8)
+            : ${palette.mint};
+          light += hue * intensity * falloff * falloff * facing * 0.92;
+        }
+        return light;
+      }
+
+      void main() {
+        vec3 world = vCloudWorld;
+        vec3 n = normalize(vCloudNormal + vec3(0.0, 0.000001, 0.0));
+        if (!gl_FrontFacing) n = -n;
+        vec3 axis = abs(n);
+        vec3 ray = world - cameraPosition;
+        float metres = length(ray);
+        float rim = 1.0 - abs(dot(n, ray / max(metres, 0.01)));
+        float up = smoothstep(2.0, 140.0, world.y);
+        bool ground = vCloudClass < 0.5;
+        bool tower = vCloudClass > 2.5;
+        bool outer = vCloudClass > 0.5 && vCloudClass < 1.5;
+        float spacing = outer ? mix(1.9, 2.6, smoothstep(2650.0, 3300.0, max(abs(world.x), abs(world.z)))) : 1.35;
+        vec2 uv = axis.y >= max(axis.x, axis.z) ? world.xz : axis.x > axis.z ? world.zy : world.xy;
+        vec2 grid = uv / (spacing * uDotSpacing);
+        float dots = lattice(grid, tower ? 0.195 : 0.16);
+        float trace = lattice(grid * 0.47 + vec2(0.23, 0.41), 0.12);
+        float floorRing = 1.0 - smoothstep(0.045, 0.16 + min(0.22, fwidth(world.y)), abs(mod(world.y + 1.8, 3.6) - 1.8));
+        floorRing *= (1.0 - smoothstep(0.6, 3.6, fwidth(world.y))) * (1.0 - axis.y);
+        float contour = smoothstep(0.075, 0.65, length(fwidth(n))) * (0.38 + 0.62 * rim);
+        vec3 base = mix(${palette.ink}, mix(${palette.navy}, ${palette.slate}, up),
+          clamp(0.33 + 0.24 * axis.y + 0.24 * vCloudLuma + 0.23 * up, 0.0, 1.0));
+        vec3 point = mix(${palette.silver}, ${palette.ice}, 0.36 + 0.23 * rim);
+        point = mix(point, vec3(1.0), up * (0.45 + 0.46 * rim));
+        float density = ground ? 0.20 : tower ? 0.95 + 0.58 * up : 0.71;
+        vec3 color = base + point * density * (dots + 0.40 * trace);
+        color += point * (floorRing * (tower ? 0.11 : 0.035) + contour * (tower ? 0.76 : 0.28));
+        if (ground) color += roads(world.xz);
+        if (!outer) color += heatWash(world, n);
+        float distanceFog = max(0.0, metres - 950.0) / 6800.0;
+        float haze = 1.0 - exp(-distanceFog * distanceFog * 1.5);
+        gl_FragColor = vec4(mix(color, mix(${palette.upper}, ${palette.horizon}, 0.38), haze), 1.0);
+      }
+    `,
+  });
+}
+
+function collectsMesh(node) {
+  return node.isMesh && !node.isSkinnedMesh && !node.isBatchedMesh && !node.morphTargetInfluences
+    && node.instanceMatrix?.usage !== THREE.DynamicDrawUsage
+    && node.renderOrder < 4000 && node.geometry?.attributes.position;
+}
+
+function isOpaque(material) {
+  return material?.visible && material.depthTest && material.depthWrite
+    && !material.transmission && material.blending !== THREE.AdditiveBlending
+    && (!material.transparent || material.opacity >= 0.995);
+}
+
+function buildCityProxy(roots, material) {
+  const city = new THREE.Group();
+  city.name = 'TwinFlow_LiDAR_CityProxy';
+  const buckets = Array.from({ length: 4 }, () => ({ parts: [], count: 0 }));
+  const box = new THREE.Box3();
+  const matrix = new THREE.Matrix4(), normalMatrix = new THREE.Matrix3();
+  const vertex = new THREE.Vector3(), normal = new THREE.Vector3();
+  const edgeA = new THREE.Vector3(), edgeB = new THREE.Vector3(), triangleStart = new THREE.Vector3();
+  const color = new THREE.Color();
+  const visited = new Set();
+
+  function visit(node, outer = false, path = '') {
+    if (visited.has(node) || !node.visible || node.userData.detailTier === 'micro'
+      || EXCLUDED.test(node.name) || INTERIORS.test(node.name)
+      || node.userData.animated || node.animations?.length
+      || (!node.isMesh && node.getObjectByName('wheel_fl'))) return;
+    visited.add(node);
+    outer ||= /远城区|研究区外/.test(node.name);
+    const name = path + '/' + (node.name || node.material?.name || '');
+    if (collectsMesh(node)) {
+      const g = node.geometry;
+      if (!g.boundingBox) g.computeBoundingBox();
+      const bounds = box.copy(g.boundingBox).applyMatrix4(node.matrixWorld);
+      const materials = Array.isArray(node.material) ? node.material : [node.material];
+      const groups = Array.isArray(node.material) ? g.groups : [{ start: 0, count: Infinity, materialIndex: 0 }];
+      const instances = node.isInstancedMesh ? node.count : 1;
+      for (const group of groups) {
+        const m = materials[group.materialIndex];
+        if (!isOpaque(m)) continue;
+        const cls = node.userData.cloudClass ?? classifyCloudSurface(name, bounds,
+          m.userData.pavementReceiver || node.userData.fringeTerrain);
+        if (cls < 0) continue;
+        const bucket = buckets[outer && cls > 0 ? 1 : cls];
+        const start = Math.max(group.start, g.drawRange.start);
+        const end = Math.min(group.start + group.count, g.drawRange.start + g.drawRange.count,
+          g.index?.count ?? g.attributes.position.count);
+        const count = Math.floor((end - start) / 3) * 3;
+        if (count <= 0 || instances === 0) continue;
+        bucket.parts.push({ node, m, start, count, instances });
+        bucket.count += count * instances;
+      }
+    }
+    for (const child of node.children) visit(child, outer, name);
   }
 
-  float cloudLocalMix(float scan) {
-    float edge = mix(-0.09, 1.09, uScanProgress);
-    float sweep = 1.0 - smoothstep(edge - 0.075, edge + 0.075, scan);
-    return (sweep * 0.78 + uModeMix * 0.22) * smoothstep(0.0, 0.045, uModeMix);
-  }
+  for (const root of roots) visit(root);
+  for (const [cls, { parts, count }] of buckets.entries()) {
+    if (!count) continue;
+    const positions = new Float32Array(count * 3);
+    const normals = new Float32Array(count * 3);
+    const classes = new Float32Array(count).fill(cls);
+    const luma = new Float32Array(count);
+    let offset = 0;
 
-  vec3 cloudSurface() {
-    vec3 world = vCloudWorld;
-    vec3 ray = world - cameraPosition;
-    float distanceM = length(ray);
-    vec3 dx = dFdx(world), dy = dFdy(world);
-    vec3 normal = normalize(cross(dx, dy) + vec3(0.00000001));
-    vec3 axis = abs(normal);
-    vec2 uv = axis.y > max(axis.x, axis.z) ? world.xz : axis.x > axis.z ? world.zy : world.xy;
-    vec2 spacing = vec2(uDotSpacing, uDotSpacing * (axis.y > 0.7 ? 1.0 : 0.78));
-    vec2 cell = uv / spacing;
-    vec2 footprint = fwidth(cell);
-    float frequency = max(footprint.x, footprint.y);
-    vec2 offset = fract(cell) - 0.5;
-    float radius = length(offset);
-    float feather = clamp(frequency * 0.52, 0.018, 0.34);
-    float dotMask = 1.0 - smoothstep(max(0.0, 0.17 - feather), 0.17 + feather, radius);
-    float seed = fract(sin(dot(floor(cell), vec2(127.1, 311.7))) * 43758.5453);
-    float dots = mix(dotMask * (0.48 + seed * 0.52), 0.106, smoothstep(0.42, 1.45, frequency));
-    float height = smoothstep(8.0, 168.0, world.y);
-    float tower = smoothstep(40.0, 135.0, world.y);
-    float rim = pow(1.0 - abs(dot(normal, ray / max(distanceM, 0.01))), 2.0);
-    vec3 pointColor = mix(${palette.silver}, mix(${palette.white}, ${palette.ice}, rim),
-      clamp(0.7 * height + 0.53 * rim, 0.0, 1.0));
-    float shade = mix(0.80, 1.28, axis.y) + height * 0.28;
-    float tint = 0.83 + 0.17 * clamp(dot(vCloudTint, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    vec3 body = ${palette.body} * shade * tint;
-    float density = mix(0.43, 1.05, smoothstep(1.0, 14.0, world.y)) + tower * (0.26 + 0.26 * rim);
-    vec3 color = mix(body, pointColor, clamp(dots * density * (0.67 + 0.5 * height), 0.0, 1.0));
-    color += ${palette.ice} * tower * (0.025 + 0.041 * rim);
-    float scanEdge = mix(-0.09, 1.09, uScanProgress);
-    float beam = exp(-pow((cloudScanPosition(world) - scanEdge) / 0.009, 2.0)) * uScanActive;
-    color += ${palette.ice} * beam * (0.024 + dots * 0.21);
-    float fog = 1.0 - exp(-pow(max(0.0, distanceM - 85.0) / 3900.0, 1.55));
-    float horizon = smoothstep(4750.0, 7250.0, distanceM);
-    return mix(mix(color, ${palette.fog}, fog), ${palette.horizon}, horizon);
+    for (const { node, m, start, count: partCount, instances } of parts) {
+      const { index, attributes } = node.geometry;
+      const tint = m.vertexColors && attributes.color;
+      const normalAttribute = attributes.normal;
+      for (let instance = 0; instance < instances; instance++) {
+        matrix.copy(node.matrixWorld);
+        if (node.isInstancedMesh) {
+          node.getMatrixAt(instance, matrix);
+          matrix.premultiply(node.matrixWorld);
+        }
+        if (m.color) color.copy(m.color);
+        else color.setRGB(1, 1, 1);
+        if (node.instanceColor) {
+          vertex.fromBufferAttribute(node.instanceColor, instance);
+          color.r *= vertex.x;
+          color.g *= vertex.y;
+          color.b *= vertex.z;
+        }
+        normalMatrix.getNormalMatrix(matrix);
+        const flip = (matrix.determinant() < 0) !== (m.side === THREE.BackSide);
+        for (let slot = 0; slot < partCount; slot++, offset++) {
+          const corner = slot % 3;
+          const at = start + (flip && corner ? slot + 3 - 2 * corner : slot);
+          const i = index ? index.getX(at) : at;
+          vertex.fromBufferAttribute(attributes.position, i).applyMatrix4(matrix).toArray(positions, offset * 3);
+          if (normalAttribute) {
+            normal.fromBufferAttribute(normalAttribute, i).applyNormalMatrix(normalMatrix).toArray(normals, offset * 3);
+          } else if (corner === 0) {
+            triangleStart.copy(vertex);
+          } else if (corner === 1) {
+            edgeA.subVectors(vertex, triangleStart);
+          } else {
+            normal.crossVectors(edgeA, edgeB.subVectors(vertex, triangleStart)).normalize();
+            for (let j = offset - 2; j <= offset; j++) normal.toArray(normals, j * 3);
+          }
+          luma[offset] = tint
+            ? color.r * LUMA.x * tint.getX(i) + color.g * LUMA.y * tint.getY(i) + color.b * LUMA.z * tint.getZ(i)
+            : color.r * LUMA.x + color.g * LUMA.y + color.b * LUMA.z;
+        }
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geometry.setAttribute('aCloudClass', new THREE.BufferAttribute(classes, 1));
+    geometry.setAttribute('aCloudLuma', new THREE.BufferAttribute(luma, 1));
+    geometry.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = city.name + '_' + cls;
+    city.add(mesh);
   }
-`;
+  return city;
+}
 
-function plumeGeometry() {
-  const position = new Float32Array(POINT_COUNT * 3);
-  const seeds = new Float32Array(POINT_COUNT);
-  const nodeIndices = new Float32Array(POINT_COUNT);
-  const ring = new Float32Array(POINT_COUNT);
+function buildParticles(uniforms) {
+  const positions = new Float32Array(POINT_COUNT * 3);
+  const seeds = new Float32Array(POINT_COUNT * 3);
+  const hubSources = [0, 4, 10, 11, 12, 12];
   let state = 20261206;
   const random = () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return state / 4294967296;
   };
-
   for (let i = 0; i < POINT_COUNT; i++) {
-    const node = i % (MAX_HEAT_NODES + 1);
+    // Interleave the streams so a reduced draw range keeps every active hub.
+    const source = i % 31;
+    const node = source < 9 ? MAX_HEAT_NODES : source < 25 ? source - 9 : hubSources[source - 25];
     const trail = node === MAX_HEAT_NODES;
+    const ring = !trail && random() < 0.24;
     const theta = random() * Math.PI * 2;
-    const rim = !trail && random() < 0.32;
-    const radius = rim ? 0.74 + 0.26 * random() : 0.83 * Math.sqrt(random());
-    const lobe = 0.62 + 0.38 * Math.cos(theta * 4 + radius * 9) ** 2;
-    const height = rim ? random() ** 2 * 0.14 : random() ** 0.85 * lobe * (1 - radius * 0.55);
-    position.set(trail
-      ? [244 + (random() - 0.5) * 17, 2.6 + random() * 2.3, -911 + random() * 1580]
-      : [Math.cos(theta) * radius, height, Math.sin(theta) * radius], i * 3);
-    seeds[i] = random();
-    nodeIndices[i] = node;
-    ring[i] = Number(rim);
+    const radius = ring ? 0.54 + random() * 0.42 : Math.sqrt(random()) * 0.94;
+    const height = Math.pow(random(), 0.78);
+    const k = i * 3;
+    positions[k] = trail ? 244 + (random() - 0.5) * 22 : Math.cos(theta) * radius;
+    positions[k + 1] = trail ? 1.1 + random() * 3.2 : height;
+    positions[k + 2] = trail ? -911 + random() * 1680 : Math.sin(theta) * radius;
+    seeds[k] = random();
+    seeds[k + 1] = node;
+    seeds[k + 2] = Number(ring);
   }
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
-  geometry.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
-  geometry.setAttribute('aNode', new THREE.BufferAttribute(nodeIndices, 1));
-  geometry.setAttribute('aRing', new THREE.BufferAttribute(ring, 1));
-  return geometry;
-}
-
-function buildParticles(uniforms) {
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('aSeedNodeRing', new THREE.BufferAttribute(seeds, 3));
   const material = new THREE.ShaderMaterial({
+    name: 'TwinFlow_LiDAR_Plumes',
     uniforms,
     transparent: true,
     depthWrite: false,
-    depthTest: true,
     blending: THREE.AdditiveBlending,
     toneMapped: false,
     vertexShader: `
-      attribute float aNode;
-      attribute float aRing;
-      attribute float aSeed;
-      uniform float uTime;
-      uniform float uModeMix;
-      uniform float uPixelRatio;
-      uniform vec4 uHeatPos[${MAX_HEAT_NODES}];
-      uniform vec4 uHeatMeta[${MAX_HEAT_NODES}];
+      attribute vec3 aSeedNodeRing;
+      uniform float uTime, uPointScale, uPixelRatio;
+      uniform vec4 uHeatPos[${MAX_HEAT_NODES}], uHeatMeta[${MAX_HEAT_NODES}];
       varying vec3 vColor;
-      varying float vAlpha;
+      varying float vAlpha, vSeed;
 
       void main() {
         vec3 p = position;
-        float alpha, size;
+        float seed = aSeedNodeRing.x, ring = aSeedNodeRing.z;
+        int node = int(aSeedNodeRing.y);
+        float alpha, metres;
         vec3 color;
-        float drift = sin(uTime * 0.75 + aSeed * 18.85);
-        if (aNode < float(${MAX_HEAT_NODES})) {
-          int i = int(aNode);
-          vec4 hp = uHeatPos[i];
-          vec4 hm = uHeatMeta[i];
-          float hot = max(hm.x, hm.z);
-          float intensity = max(hot, hm.y);
-          float radial = length(p.xz);
-          float rise = p.y;
-          // Warm cores sit close to the roof or pavement and turn coral as they rise and spread.
-          float heat = max(hm.z, smoothstep(0.31, 0.88, radial * 0.72 + rise * 0.94));
-          color = hot > 0.0 ? mix(${palette.amber}, ${palette.coral}, heat) : ${palette.mint};
-          float height = mix(19.0, 32.0, hot);
-          p = hp.xyz + vec3(p.x * hp.w + drift * 1.6,
-            0.4 + rise * height + (1.0 - aRing) * (0.8 + drift * 0.8), p.z * hp.w);
-          float ripple = 0.75 + 0.25 * sin(radial * 24.0 - uTime * 2.9 + aSeed);
-          alpha = hm.w * intensity * mix(0.54, 0.33 * ripple, aRing) * (0.84 + 0.16 * drift);
-          size = mix(4300.0, 7400.0, aRing) * (0.65 + aSeed * 0.45);
+        if (node < ${MAX_HEAT_NODES}) {
+          vec4 hp = uHeatPos[node], hm = uHeatMeta[node];
+          float hot = hm.w < 1.5 ? max(0.52, hm.x) : hm.w < 2.5 ? 0.0 : max(hm.x, hm.z);
+          float intensity = max(hot, hm.w > 1.5 && hm.w < 2.5 ? max(0.47, hm.y) : hm.y);
+          if (hm.w == 0.0 || intensity < 0.015) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            gl_PointSize = 1.0;
+            vAlpha = 0.0;
+            return;
+          }
+          float rise = fract(p.y + uTime * (0.10 + seed * 0.055));
+          float angle = atan(p.z, p.x);
+          float lobe = 0.72 + 0.24 * cos(angle * 5.0 + rise * 7.0 + float(node) * 0.7);
+          float swell = (0.62 + 0.38 * sin(rise * 3.14159)) * lobe;
+          float drift = 0.9 + 0.1 * sin(uTime * 1.8 + seed * 41.0);
+          float plumeHeight = rise * mix(40.0, 52.0, step(0.01, hot));
+          if (ring > 0.5) {
+            float phase = fract(uTime * 0.52 + floor(p.y * 3.0) / 3.0);
+            p = hp.xyz + vec3(p.x * hp.w * (0.71 + phase * 0.66), 0.22 + seed * 0.9,
+              p.z * hp.w * (0.71 + phase * 0.66));
+            if (hm.w < 1.5 && seed > 0.42) p.y = max(0.21, p.y - 34.0);
+            alpha = (1.0 - phase) * intensity * 0.84;
+          } else {
+            vec2 swirl = vec2(cos(angle + rise * 4.0), sin(angle + rise * 4.0)) * sin(uTime * 0.8 + rise * 9.0);
+            p = hp.xyz + vec3((p.x * swell + swirl.x * 0.09) * hp.w, 0.4 + plumeHeight,
+              (p.z * swell + swirl.y * 0.09) * hp.w);
+            alpha = intensity * (0.88 - rise * 0.59) * drift;
+          }
+          color = hot > 0.0
+            ? mix(${palette.amber}, ${palette.coral}, smoothstep(0.18, 0.82, rise) * (1.0 - ring))
+            : mix(${palette.mint}, ${palette.ice}, smoothstep(0.29, 0.97, rise) * 0.72);
+          metres = mix(1.1, 2.4, seed) * (1.0 + rise * 0.82 - 0.58 * ring);
         } else {
-          p.z = -911.0 + mod(p.z + 911.0 + uTime * (18.0 + aSeed * 14.0), 1580.0);
-          float wave = pow(0.5 + 0.5 * sin(p.z * 0.092 - uTime * 4.0), 5.0);
-          color = mix(${palette.amber}, ${palette.ice}, step(0.38, aSeed));
-          alpha = 0.19 + 0.53 * wave;
-          size = 3300.0 + 2100.0 * wave;
+          float direction = seed > 0.45 ? 1.0 : -1.0;
+          p.z = -911.0 + mod(p.z + 911.0 + uTime * direction * (20.0 + seed * 15.0), 1680.0);
+          float bands = 0.5 + 0.5 * sin(p.z * 0.057 - direction * uTime * 3.8);
+          color = mix(${palette.amber}, ${palette.ice}, step(0.52, seed));
+          alpha = 0.29 + 0.94 * pow(bands, 6.0);
+          metres = 0.8 + seed * 0.9;
         }
         vec4 view = modelViewMatrix * vec4(p, 1.0);
-        float metres = max(1.0, -view.z);
-        gl_PointSize = clamp(size / metres, 1.25, 8.0) * uPixelRatio;
-        vColor = color;
-        vAlpha = uModeMix * alpha * (1.0 - smoothstep(2200.0, 5200.0, metres));
+        gl_PointSize = clamp(metres * uPointScale / max(1.0, -view.z), 1.35, 11.0 * uPixelRatio);
         gl_Position = projectionMatrix * view;
+        vColor = color;
+        vAlpha = alpha;
+        vSeed = seed;
       }
     `,
     fragmentShader: `
       varying vec3 vColor;
-      varying float vAlpha;
+      varying float vAlpha, vSeed;
       void main() {
-        vec2 center = gl_PointCoord * 2.0 - 1.0;
-        float radius = dot(center, center);
-        float core = exp(-radius * 7.0);
-        float halo = (1.0 - smoothstep(0.0, 1.0, radius)) * 0.27;
-        gl_FragColor = vec4(vColor, vAlpha * (core * 0.73 + halo) * (1.0 - smoothstep(0.72, 1.0, radius)));
-        #include <colorspace_fragment>
+        vec2 p = gl_PointCoord * 2.0 - 1.0;
+        float radius = dot(p, p);
+        float core = exp(-radius * 7.2);
+        float halo = exp(-radius * 2.5) * (1.0 - smoothstep(0.48, 1.0, radius));
+        vec3 color = vColor * (2.1 + vSeed * 1.65) + vec3(0.72, 0.93, 1.0) * core * 0.43;
+        gl_FragColor = vec4(color, (core * 0.65 + halo * 0.35) * vAlpha);
       }
     `,
   });
-  const points = new THREE.Points(plumeGeometry(), material);
+  const points = new THREE.Points(geometry, material);
   points.name = 'TwinFlow_LiDAR_Plumes';
   points.frustumCulled = false;
-  points.renderOrder = 10;
-  points.visible = false;
+  points.renderOrder = 9;
   return points;
 }
 
-export function createPointCloudController(scene, getWorldVisualRoots, initialBgColor) {
-  const modeUniform = { value: 0 };
-  const uniforms = {
-    uModeMix: modeUniform,
+export function createPointCloudController(scene, getWorldVisualRoots) {
+  const cloudScene = new THREE.Scene();
+  const sky = skyDome();
+  cloudScene.add(sky);
+  const scanUniforms = {
     uScanProgress: { value: 0 },
+    uModeMix: { value: 0 },
     uScanActive: { value: 0 },
-    uDotSpacing: { value: 2.2 },
   };
-  const particleUniforms = {
-    uModeMix: modeUniform,
+  const uniforms = {
     uTime: { value: 0 },
     uPixelRatio: { value: Math.min(globalThis.devicePixelRatio ?? 1, 2) },
+    uPointScale: { value: 900 },
+    uDotSpacing: { value: 1 },
     uHeatPos: { value: Array.from({ length: MAX_HEAT_NODES }, () => new THREE.Vector4(0, 0, 0, 1)) },
     uHeatMeta: { value: Array.from({ length: MAX_HEAT_NODES }, () => new THREE.Vector4()) },
+    uFringeRoadGlow: { value: scene.userData.fringeRoadGlow ?? null },
+    uHasRoadGlow: { value: Number(Boolean(scene.userData.fringeRoadGlow)) },
+    uFringeRadius: { value: scene.userData.fringeRadius ?? 2350 },
   };
-  const points = buildParticles(particleUniforms);
-  scene.add(points);
-
-  const meshMaterials = new Map(), transitionMaterials = new Map(), surfaceMaterials = new Map(), skyMaterials = new Map();
-  const sceneBackground = initialBgColor?.isColor ? initialBgColor.clone() : scene.background?.clone?.();
-  const twilightFog = new THREE.Color(0x253349);
-  const cloudBackground = new THREE.Color(0x253349);
-  const fogColor = new THREE.Color(), lastFog = new THREE.Color();
-  let originalBackground, fogOwner;
+  const surface = surfaceMaterial(uniforms);
+  const viewport = new THREE.Vector4();
+  let city, points, overlayRoot, disposed = false;
   let enabled = false, forceCinema = false, target = 0, effectiveMix = 0;
-  let elapsed = SCAN_SECONDS, fromMix = 0, lastTime, lastCollection = -Infinity;
-  let surfacePhase = 0, disposed = false;
+  let elapsed = SCAN_SECONDS, fromMix = 0, lastTime, particleScale = 1;
 
-  function surfaceFor(material, vertexColors) {
-    const key = [material.side, vertexColors, material.polygonOffset, material.polygonOffsetFactor, material.polygonOffsetUnits].join(':');
-    if (!surfaceMaterials.has(key)) {
-      surfaceMaterials.set(key, new THREE.ShaderMaterial({
-        name: 'TwinFlow_LiDAR_Surface',
-        uniforms,
-        side: material.side,
-        vertexColors,
-        polygonOffset: material.polygonOffset,
-        polygonOffsetFactor: material.polygonOffsetFactor,
-        polygonOffsetUnits: material.polygonOffsetUnits,
-        vertexShader: `
-          ${surfaceVaryings}
-          void main() {
-            vec4 local = vec4(position, 1.0);
-            #ifdef USE_INSTANCING
-              local = instanceMatrix * local;
-            #endif
-            vCloudWorld = (modelMatrix * local).xyz;
-            ${colorVertex}
-            gl_Position = projectionMatrix * modelViewMatrix * local;
-          }
-        `,
-        fragmentShader: `
-          ${surfaceFragment}
-          void main() {
-            gl_FragColor = vec4(cloudSurface(), 1.0);
-            #include <tonemapping_fragment>
-            #include <colorspace_fragment>
-          }
-        `,
-      }));
-    }
-    return surfaceMaterials.get(key);
+  function ensureBuilt() {
+    if (city || disposed) return;
+    scene.updateMatrixWorld(true);
+    city = buildCityProxy(getWorldVisualRoots(), surface);
+    points = buildParticles(uniforms);
+    points.geometry.setDrawRange(0, Math.round(POINT_COUNT * particleScale));
+    cloudScene.add(city, points);
   }
 
-  function transitionFor(material, surface) {
-    if (transitionMaterials.has(material)) return transitionMaterials.get(material);
-    if (material.isShaderMaterial || material.isRawShaderMaterial) return surface;
-    // Keep cinema lighting on the unswept side using the original material's compile hooks.
-    // Each source material shares one transition variant across all of its meshes.
-    const copy = material.clone();
-    const cacheKey = material.customProgramCacheKey();
-    copy.customProgramCacheKey = () => `${cacheKey}|twinflow-lidar-scan`;
-    copy.onBeforeCompile = function (shader, renderer) {
-      material.onBeforeCompile.call(this, shader, renderer);
-      Object.assign(shader.uniforms, uniforms);
-      shader.vertexShader = surfaceVaryings + shader.vertexShader.replace('#include <project_vertex>', `
-        #include <project_vertex>
-        vCloudWorld = cameraPosition + (vec4(mvPosition.xyz, 0.0) * viewMatrix).xyz;
-        ${colorVertex}
-      `);
-      const end = shader.fragmentShader.lastIndexOf('}');
-      shader.fragmentShader = surfaceFragment + shader.fragmentShader.slice(0, end) + `
-        float cloudScanMix = cloudLocalMix(cloudScanPosition(vCloudWorld));
-        vec3 cloudOutput = cloudSurface();
-        #ifdef TONE_MAPPING
-          cloudOutput = toneMapping(cloudOutput);
-        #endif
-        gl_FragColor = mix(gl_FragColor, linearToOutputTexel(vec4(cloudOutput, 1.0)), cloudScanMix);
-      }`;
-    };
-    transitionMaterials.set(material, copy);
-    return copy;
-  }
-
-  function collectWorld() {
-    const visited = new Set();
-    const heroRoots = new Set(scene.children.filter(root =>
-      !root.isMesh && root.getObjectByName('wheel_fl') && root.getObjectByName('wheel_rr')));
-    function visit(node) {
-      if (!node || visited.has(node) || heroRoots.has(node) || EXCLUDED.test(node.name ?? '')) return;
-      visited.add(node);
-      if (!node.visible) return;
-      const animated = node.isSkinnedMesh || node.instanceMatrix?.usage === THREE.DynamicDrawUsage;
-      if (node.isMesh && !animated && node.renderOrder < 4000 && node.geometry?.attributes?.position && node.material && !meshMaterials.has(node)) {
-        const original = node.material;
-        const materials = Array.isArray(original) ? original : [original];
-        const eligible = materials.map(material => material.visible && material.depthTest
-          && material.blending !== THREE.AdditiveBlending && (!material.transparent || material.depthWrite));
-        if (eligible.some(Boolean)) {
-          const surface = materials.map((material, i) => eligible[i]
-            ? surfaceFor(material, Boolean(material.vertexColors && node.geometry.attributes.color))
-            : material);
-          const transition = materials.map((material, i) => eligible[i] ? transitionFor(material, surface[i]) : material);
-          meshMaterials.set(node, {
-            original,
-            surface: Array.isArray(original) ? surface : surface[0],
-            transition: Array.isArray(original) ? transition : transition[0],
-          });
-        }
+  function withOverlay(render) {
+    if (!overlayRoot) return render();
+    const root = overlayRoot;
+    const parent = root.parent;
+    const index = parent?.children.indexOf(root);
+    cloudScene.add(root);
+    try {
+      return render();
+    } finally {
+      root.removeFromParent();
+      if (parent) {
+        parent.add(root);
+        if (index !== parent.children.length - 1) parent.children.splice(index, 0, parent.children.pop());
       }
-      for (const child of node.children) visit(child);
     }
-    for (const root of getWorldVisualRoots() ?? []) {
-      let parent = root?.parent;
-      while (parent && parent.visible && !heroRoots.has(parent) && !EXCLUDED.test(parent.name ?? '')) parent = parent.parent;
-      if (!parent) visit(root);
-    }
-
-    scene.traverse(node => {
-      const m = node.material;
-      if (!node.isMesh || skyMaterials.has(node) || !m) return;
-      // atmosphere.js uses an unnamed back-facing far-depth sphere.
-      if (!/SkyDome/i.test(node.name) && !(node.renderOrder === 5000 && m.isShaderMaterial && m.side === THREE.BackSide)) return;
-      const record = { original: m, visible: node.visible, twilight: null };
-      if (m.isShaderMaterial && !m.isRawShaderMaterial) {
-        const twilight = m.clone();
-        twilight.uniforms = { ...m.uniforms, uTwinSkyMix: modeUniform };
-        twilight.vertexShader = `varying vec3 vTwinSkyRay;\n` + m.vertexShader.replace(
-          /void\s+main\s*\(\s*\)\s*\{/,
-          '$& vTwinSkyRay = (modelMatrix * vec4(position, 1.0)).xyz - cameraPosition;',
-        );
-        const end = m.fragmentShader.lastIndexOf('}');
-        twilight.fragmentShader = 'varying vec3 vTwinSkyRay; uniform float uTwinSkyMix;\n' + m.fragmentShader.slice(0, end) + `
-          vec3 twilightColor = mix(${palette.horizon}, ${palette.zenith},
-            smoothstep(0.0, 0.54, max(0.0, normalize(vTwinSkyRay).y)));
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, linearToOutputTexel(vec4(twilightColor, 1.0)).rgb, uTwinSkyMix);
-        }`;
-        record.twilight = twilight;
-      }
-      skyMaterials.set(node, record);
-    });
-  }
-
-  function restore() {
-    for (const [mesh, { original }] of meshMaterials) mesh.material = original;
-    meshMaterials.clear();
-    for (const [sky, { original, visible, twilight }] of skyMaterials) {
-      sky.material = original;
-      sky.visible = visible;
-      twilight?.dispose();
-    }
-    skyMaterials.clear();
-    if (scene.background === cloudBackground) {
-      scene.background = originalBackground;
-      if (scene.background?.isColor && sceneBackground?.isColor) scene.background.copy(sceneBackground);
-    }
-    if (fogOwner && fogOwner.color.equals(lastFog)) fogOwner.color.copy(fogColor);
-    fogOwner = undefined;
-    surfacePhase = 0;
-    points.visible = false;
   }
 
   return {
     setEnabled(flag) { enabled = Boolean(flag); },
     isEnabled() { return enabled; },
-    isEffectivelyActive() { return effectiveMix > ACTIVE_THRESHOLD; },
+    isEffectivelyActive() { return target > 0 || effectiveMix > 0; },
+    isFullyActive() { return effectiveMix === 1 && elapsed === SCAN_SECONDS; },
+    isSweeping() { return elapsed < SCAN_SECONDS; },
     setForceCinema(flag) { forceCinema = Boolean(flag); },
+    setOverlayRoot(root) { overlayRoot = root; },
+    getScanUniforms() { return scanUniforms; },
 
     updateHeatNodes(nodes = []) {
       for (let i = 0; i < MAX_HEAT_NODES; i++) {
         const node = nodes[i];
-        const meta = particleUniforms.uHeatMeta.value[i];
+        const meta = uniforms.uHeatMeta.value[i];
         if (!Number.isFinite(node?.x) || !Number.isFinite(node?.z)) {
           meta.set(0, 0, 0, 0);
           continue;
         }
-        particleUniforms.uHeatPos.value[i].set(node.x, node.y ?? groundYAt(node.x, node.z), node.z, Math.max(1, node.radius ?? 60));
-        meta.set(node.pressure ?? 0, node.surplus ?? 0, node.closure ?? 0, 1);
+        uniforms.uHeatPos.value[i].set(node.x, node.y ?? groundYAt(node.x, node.z), node.z, Math.max(1, node.radius ?? 60));
+        const theme = node.theme === 'amber' ? 1 : node.theme === 'mint' ? 2 : 3;
+        meta.set(node.pressure ?? 0, node.surplus ?? 0, node.closure ?? 0, theme);
       }
     },
 
-    update(nowSec, camera, dt) {
+    update(nowSec, camera) {
       if (disposed) return;
-      // The scan is a wall-clock transition, including frames spent compiling its shaders.
       const step = Math.max(0, nowSec - (lastTime ?? nowSec));
       lastTime = nowSec;
-      particleUniforms.uTime.value = nowSec;
+      uniforms.uTime.value = nowSec;
       const desired = Number(enabled && !forceCinema && (!camera || camera.position.y >= 65));
       if (desired !== target) {
         fromMix = effectiveMix;
         target = desired;
-        elapsed = Number.isFinite(dt) ? Math.min(step, Math.max(0, dt)) : 0;
+        elapsed = target === fromMix ? SCAN_SECONDS : 0;
       } else {
         elapsed = Math.min(SCAN_SECONDS, elapsed + step);
       }
       const t = elapsed / SCAN_SECONDS;
       effectiveMix = THREE.MathUtils.lerp(fromMix, target, t * t * (3 - 2 * t));
-      modeUniform.value = uniforms.uScanProgress.value = effectiveMix;
-      uniforms.uScanActive.value = Number(t < 1);
+      scanUniforms.uModeMix.value = effectiveMix;
+      scanUniforms.uScanProgress.value = effectiveMix;
+      scanUniforms.uScanActive.value = Number(elapsed < SCAN_SECONDS);
+    },
 
-      if (effectiveMix <= ACTIVE_THRESHOLD) {
-        if (surfacePhase) restore();
-        return;
-      }
+    warmup(renderer, camera, targetBuffer) {
+      ensureBuilt();
+      if (!disposed && renderer && camera) this.renderCloud(renderer, camera, targetBuffer, true);
+    },
 
-      const nextPhase = effectiveMix >= 0.9999 ? 2 : 1;
-      const refresh = !surfacePhase || surfacePhase !== nextPhase || nowSec - lastCollection >= 1;
-      if (refresh) {
-        if (!surfacePhase) originalBackground = scene.background;
-        collectWorld();
-        lastCollection = nowSec;
-        for (const [mesh, record] of meshMaterials) mesh.material = nextPhase === 2 ? record.surface : record.transition;
-        for (const [sky, record] of skyMaterials) if (record.twilight) sky.material = record.twilight;
-        surfacePhase = nextPhase;
-      }
-      for (const [sky, record] of skyMaterials) {
-        if (!record.twilight) sky.visible = record.visible && effectiveMix < 0.5;
-      }
-      points.visible = true;
-      if (sceneBackground?.isColor) cloudBackground.copy(sceneBackground);
-      else cloudBackground.setHex(0x475569);
-      cloudBackground.lerp(twilightFog, effectiveMix);
-      scene.background = cloudBackground;
-      if (scene.fog?.color) {
-        if (scene.fog !== fogOwner || !scene.fog.color.equals(lastFog)) fogColor.copy(scene.fog.color);
-        fogOwner = scene.fog;
-        lastFog.copy(fogColor).lerp(cloudBackground, effectiveMix * 0.78);
-        scene.fog.color.copy(lastFog);
+    renderCloud(renderer, camera, targetBuffer, precompile = false) {
+      if (disposed) return;
+      ensureBuilt();
+      const previous = renderer.getRenderTarget();
+      const { autoClear } = renderer;
+      const shadowsEnabled = renderer.shadowMap.enabled;
+      try {
+        if (targetBuffer) {
+          renderer.setRenderTarget(targetBuffer);
+          renderer.clear(true, true, true);
+        }
+        renderer.autoClear = false;
+        renderer.shadowMap.enabled = false;
+        sky.position.copy(camera.position);
+        renderer.getCurrentViewport(viewport);
+        uniforms.uPointScale.value = viewport.w * camera.projectionMatrix.elements[5] * 0.5;
+        withOverlay(() => {
+          if (precompile) renderer.compile(cloudScene, camera);
+          renderer.render(cloudScene, camera);
+        });
+      } finally {
+        renderer.autoClear = autoClear;
+        renderer.shadowMap.enabled = shadowsEnabled;
+        if (targetBuffer) renderer.setRenderTarget(previous);
       }
     },
 
-    setRenderQuality({ pixelRatio, particleScale, dotSpacing } = {}) {
-      if (Number.isFinite(pixelRatio)) particleUniforms.uPixelRatio.value = THREE.MathUtils.clamp(pixelRatio, 0.5, 3);
-      if (Number.isFinite(particleScale)) points.geometry.setDrawRange(0, Math.round(POINT_COUNT * THREE.MathUtils.clamp(particleScale, 0, 1)));
+    setRenderQuality({ pixelRatio, particleScale: scale, dotSpacing } = {}) {
+      if (Number.isFinite(pixelRatio)) uniforms.uPixelRatio.value = THREE.MathUtils.clamp(pixelRatio, 0.5, 3);
+      if (Number.isFinite(scale)) {
+        particleScale = THREE.MathUtils.clamp(scale, 0, 1);
+        points?.geometry.setDrawRange(0, Math.round(POINT_COUNT * particleScale));
+      }
       if (Number.isFinite(dotSpacing)) uniforms.uDotSpacing.value = Math.max(0.45, dotSpacing);
     },
 
@@ -458,15 +562,17 @@ export function createPointCloudController(scene, getWorldVisualRoots, initialBg
       if (disposed) return;
       disposed = true;
       enabled = false;
-      effectiveMix = 0;
-      restore();
-      points.removeFromParent();
-      points.geometry.dispose();
-      points.material.dispose();
-      for (const material of surfaceMaterials.values()) material.dispose();
-      for (const material of transitionMaterials.values()) material.dispose();
-      surfaceMaterials.clear();
-      transitionMaterials.clear();
+      target = effectiveMix = 0;
+      elapsed = SCAN_SECONDS;
+      overlayRoot = undefined;
+      sky.geometry.dispose();
+      sky.material.dispose();
+      if (city) for (const bucket of city.children) bucket.geometry.dispose();
+      surface.dispose();
+      points?.geometry.dispose();
+      points?.material.dispose();
+      cloudScene.clear();
+      city = points = undefined;
     },
   };
 }

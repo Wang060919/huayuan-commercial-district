@@ -15,6 +15,18 @@ export const EXCLUSION_REASONS = {
   NO_AVAILABLE_TABLE: { code: 'NO_AVAILABLE_TABLE', label: '门店暂无可用余桌' },
 };
 
+const routeCache = new Map();
+const ROUTE_CACHE_LIMIT = 4096;
+
+function cloneRoute(route) {
+  const clone = { ...route };
+  if (route.edges) clone.edges = [...route.edges];
+  if (route.diagnostic) {
+    clone.diagnostic = { ...route.diagnostic, edges: [...route.diagnostic.edges] };
+  }
+  return clone;
+}
+
 function speedFactorForWeather(weather) {
   if (weather === 'drizzle') return 0.88;
   if (weather === 'wet') return 0.96;
@@ -133,6 +145,29 @@ export function findBestRoute({
   const effSpeed = Math.max(0.6, walkSpeedMps * speedFactorForWeather(weather));
   const outdoorLimit = zeroOutdoorOnRain && weather === 'drizzle' ? 0 : maxOutdoorSec;
 
+  const args = { fromNodeId, toNodeId, weather, netState, effSpeed, maxWalkSec, outdoorLimit, needsAccessible, transit };
+  if (transit) return solveRoute(args);
+
+  const key = JSON.stringify([
+    fromNodeId, toNodeId, weather, Boolean(netState.jhClosed), Boolean(netState.nongyeClosed),
+    Boolean(netState.fieldVerifiedOnly), effSpeed.toFixed(4), String(maxWalkSec),
+    String(outdoorLimit), Boolean(needsAccessible),
+  ]);
+  const cached = routeCache.get(key);
+  // Speeds in the same rounded bucket can cross an edge's integer travel-time boundary.
+  if (cached?.effSpeed === effSpeed) return cloneRoute(cached.route);
+
+  const route = solveRoute(args);
+  if (!cached && routeCache.size >= ROUTE_CACHE_LIMIT) {
+    routeCache.delete(routeCache.keys().next().value);
+  }
+  routeCache.set(key, { effSpeed, route });
+  return cloneRoute(route);
+}
+
+function solveRoute({
+  fromNodeId, toNodeId, weather, netState, effSpeed, maxWalkSec, outdoorLimit, needsAccessible, transit,
+}) {
   const startStates = buildStartStates(fromNodeId, transit, effSpeed, weather, netState);
 
   if (!transit && fromNodeId === toNodeId) {

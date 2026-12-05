@@ -14,6 +14,7 @@ const CORRIDOR_EDGES = [
   'E_A11_A13_F', 'E_A07E_A08_F',
 ].map(id => EDGE_MAP[id]).filter(Boolean);
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const LEADER_COORDS = ['x1', 'y1', 'x2', 'y2'];
 
 const vertexShader = `
   attribute vec3 tint;
@@ -246,9 +247,16 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
   swapTransfer.material.depthTest = false;
   const highlight = makeBatch('HighlightedRoute', `
     float w = abs(vMark.y);
-    float edge = 1.0 - smoothstep(0.90, 1.0, w);
-    float border = smoothstep(0.72, 0.86, w);
-    gl_FragColor = vec4(mix(vTint, vec3(0.49, 0.79, 1.0), border * 0.82), edge * vStrength);
+    float aa = clamp(fwidth(w), 0.015, 0.16);
+    float edge = 1.0 - smoothstep(1.0 - aa, 1.0, w);
+    float border = smoothstep(0.76 - aa, 0.86 + aa, w);
+    float phase = mod(vMark.x - time * 8.0, 2.6);
+    float arms = abs(phase - (1.54 - w * 0.91));
+    float lineAA = clamp(fwidth(vMark.x) * 0.6 + aa * 0.5, 0.016, 0.32);
+    float chevron = (1.0 - smoothstep(0.085, 0.085 + lineAA, arms)) *
+      (1.0 - smoothstep(0.58, 0.69 + aa, w));
+    vec3 ribbon = mix(vTint, vec3(0.117, 0.376, 0.956), border);
+    gl_FragColor = vec4(mix(ribbon, vec3(1.25), chevron), edge * vStrength);
   `, time, 15);
   root.add(flows, rings, barrier, swap, swapTransfer, highlight);
   scene.add(root);
@@ -259,6 +267,7 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
 
   const badges = new Map();
   const timeline = tagList?.ownerDocument.getElementById('opsTimeline');
+  let timelineRect = null, lastW = 0, lastH = 0;
   const projected = new THREE.Vector3(), inCamera = new THREE.Vector3();
   let focusId, activeDestination, swapEndpoints = [];
   let merchants = {}, jhClosed = false;
@@ -293,7 +302,8 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
         line.setAttribute('stroke-width', '1.5');
         tagList.append(button);
         leaderSvg.append(line);
-        badge = { button, dot, text, line, entity };
+        badge = { button, dot, text, line, entity, width: 0, height: 0, needsMeasure: true,
+          lastX: Infinity, lastY: Infinity, lastLeader: [Infinity, Infinity, Infinity, Infinity] };
         setBadgeHidden(badge, true);
         badges.set(id, badge);
       }
@@ -303,17 +313,34 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
       badge.button.title = merchant
         ? `基线 · 等位 ${merchant.baselineQueue} 组，近期可用 ${merchant.baselineTables} 张桌；当前策略 · 等位 ${merchant.activeQueue} 组，近期可用 ${merchant.availableTables} 张桌`
         : '';
-      badge.dot.className = `ops-dot ${state}`;
-      badge.text.nodeValue = [LANDMARKS[id] ?? entity.shortName ?? entity.name, status].filter(Boolean).join(' · ');
-      badge.button.classList.toggle('is-focused', id === focusId || id === activeDestination);
+      const content = [LANDMARKS[id] ?? entity.shortName ?? entity.name, status].filter(Boolean).join(' · ');
+      const dotClass = `ops-dot ${state}`;
+      const focused = id === focusId || id === activeDestination;
+      const changed = badge.text.nodeValue !== content || badge.dot.className !== dotClass
+        || badge.button.classList.contains('is-focused') !== focused;
+      if (changed) {
+        badge.dot.className = dotClass;
+        badge.text.nodeValue = content;
+        badge.button.classList.toggle('is-focused', focused);
+      }
+      badge.needsMeasure ||= changed;
+      if (root.visible && badge.needsMeasure) {
+        setBadgeHidden(badge, false);
+        badge.width = badge.button.offsetWidth;
+        badge.height = badge.button.offsetHeight;
+        badge.needsMeasure = badge.width === 0;
+        setBadgeHidden(badge, true);
+      }
     }
   }
 
-  function setBadgeHidden({ button, line }, hidden) {
+  function setBadgeHidden(badge, hidden) {
+    if (badge.hidden === hidden) return;
+    badge.hidden = hidden;
+    const { button, line } = badge;
     button.hidden = hidden;
-    line.hidden = hidden;
+    button.style.display = hidden ? 'none' : '';
     line.setAttribute('visibility', hidden ? 'hidden' : 'visible');
-    if (hidden) button.style.transform = 'translate3d(-10000px, -10000px, 0)';
   }
 
   function refreshRings() {
@@ -379,6 +406,7 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
   refreshRings();
 
   return {
+    root,
     syncSnapshot(payload = {}) {
       let { snapshot, strategyId, simSec, events, overrides, focusedId } = payload;
       const { result, frame } = snapshotAt(snapshot, strategyId, simSec ?? Infinity);
@@ -449,6 +477,7 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
       root.visible = Boolean(flag);
       if (labelsLayer) labelsLayer.hidden = !flag;
       if (!flag) for (const badge of badges.values()) setBadgeHidden(badge, true);
+      else refreshBadges();
     },
 
     update(nowSec, viewportW, viewportH, guiding = false) {
@@ -470,14 +499,24 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
       if (!root.visible || !tagList || !leaderSvg) return;
       if (!(viewportW > 0 && viewportH > 0)) return;
       camera.updateWorldMatrix(true, false);
-      leaderSvg.setAttribute('viewBox', `0 0 ${viewportW} ${viewportH}`);
+      if (viewportW !== lastW || viewportH !== lastH) {
+        lastW = viewportW;
+        lastH = viewportH;
+        timelineRect = timeline?.getBoundingClientRect() ?? null;
+        leaderSvg.setAttribute('viewBox', `0 0 ${viewportW} ${viewportH}`);
+      }
       const placed = [];
-      const timelineRect = timeline?.getBoundingClientRect();
+      const destination = guiding && activeDestination ? getEntity(activeDestination) : null;
       const ids = [...new Set([activeDestination, focusId, ...badges.keys()])];
       for (const id of ids) {
         const badge = badges.get(id);
         if (!badge) continue;
-        const { entity, button, line } = badge;
+        const { entity, button, line, width, height } = badge;
+        if (!width || (destination && id !== activeDestination &&
+          (entity.x - destination.x) ** 2 + (entity.z - destination.z) ** 2 <= 70 ** 2)) {
+          setBadgeHidden(badge, true);
+          continue;
+        }
         const ground = groundYAt(entity.x, entity.z, entity.layer);
         const displayY = id === activeDestination && entity.nodeId === 'A14'
           ? groundYAt(entity.x, entity.z) : ground;
@@ -496,8 +535,6 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
         }
         const x = (projected.x + 1) * viewportW / 2;
         const y = (1 - projected.y) * viewportH / 2;
-        button.hidden = false;
-        const width = button.offsetWidth, height = button.offsetHeight;
         const [offset, lift] = street ? [14, 24] : BADGE_OFFSETS[id] ?? [20, 48];
         let placement;
         for (const [dx, dy] of [[offset, lift], [offset, lift + 30], [-offset, lift], [-offset, lift + 30]]) {
@@ -521,8 +558,16 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
         placed.push(placement);
         setBadgeHidden(badge, false);
         const { rect, leader } = placement;
-        button.style.transform = `translate3d(${rect.left.toFixed(1)}px, ${rect.top.toFixed(1)}px, 0)`;
-        for (const [i, attr] of ['x1', 'y1', 'x2', 'y2'].entries()) line.setAttribute(attr, leader[i].toFixed(1));
+        if (Math.abs(rect.left - badge.lastX) >= 0.2 || Math.abs(rect.top - badge.lastY) >= 0.2) {
+          badge.lastX = rect.left;
+          badge.lastY = rect.top;
+          button.style.transform = `translate3d(${rect.left.toFixed(1)}px, ${rect.top.toFixed(1)}px, 0)`;
+        }
+        for (let i = 0; i < LEADER_COORDS.length; i++) {
+          if (Math.abs(leader[i] - badge.lastLeader[i]) < 0.2) continue;
+          badge.lastLeader[i] = leader[i];
+          line.setAttribute(LEADER_COORDS[i], leader[i].toFixed(1));
+        }
       }
     },
 

@@ -253,6 +253,7 @@ export function addPlants(T, scene, asset) {
     if (!list.length) return;
     const im = new T.InstancedMesh(g, m, list.length);
     im.name = name;
+    im.userData.detailTier = 'micro';
     list.forEach((a, i) => {
       im.setMatrixAt(i, a);
       if (cs) im.setColorAt(i, cs[i]);
@@ -289,7 +290,8 @@ export function addPlants(T, scene, asset) {
     edging,
     '行道树 · 石材树池',
   );
-  kerbs.receiveShadow = kerbs.castShadow = true;
+  kerbs.receiveShadow = true;
+  kerbs.castShadow = false;
   inst(
     new T.CylinderGeometry(0.5, 0.5, 1, 10),
     new T.MeshStandardMaterial({

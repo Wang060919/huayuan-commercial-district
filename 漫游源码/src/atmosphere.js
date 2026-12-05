@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { createHDRBloom } from './emission.js';
 import { addFarCity } from './far-city.js';
@@ -77,15 +78,24 @@ export function setupAtmosphere(renderer, scene) {
     const altitude = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(a.elevation,b.elevation,f));
     uniforms.westSun.value.set(-1050,horizon*Math.tan(altitude),-368).normalize();
   }
-  bakeScene.add(sky);
+  bakeScene.add(sky.clone());
   const generator = new THREE.PMREMGenerator(renderer);
-  const maps = times.map(time => {
-    setSky(time,time,0);
-    return generator.fromScene(bakeScene,.026,.1,12000,{size:256}).texture;
-  });
-  generator.dispose();
+  const maps = Array(times.length).fill(null);
+  let skyPosition = 2;
+  function ensureMap(index) {
+    if (maps[index]) return;
+    const time = times[index];
+    setSky(time, time, 0);
+    try {
+      maps[index] = generator.fromScene(bakeScene, .026, .1, 12000, { size: 256 }).texture;
+    } finally {
+      const i = Math.floor(skyPosition);
+      setSky(times[i], times[Math.min(i + 1, times.length - 1)], skyPosition - i);
+    }
+    if (maps.every(Boolean)) generator.dispose();
+  }
+  ensureMap(2);
   scene.add(sky);
-  setSky(times[2],times[2],0);
   scene.environment = maps[2];
   scene.environmentIntensity = times[2].environment;
   // Keep Three's environment identity stable. Changing it makes the renderer revisit every
@@ -140,6 +150,9 @@ export function setupAtmosphere(renderer, scene) {
     setTime(position) {
       const i=Math.floor(position), j=Math.min(i+1,3), f=position-i;
       const a=times[i], b=times[j];
+      ensureMap(i);
+      ensureMap(j);
+      skyPosition = position;
       setSky(a,b,f);
       night.value=THREE.MathUtils.lerp(a.night,b.night,f);
       emissiveRetail.value=Math.sqrt(Math.max(0,night.value));
@@ -153,6 +166,14 @@ export function setupAtmosphere(renderer, scene) {
         guomaoBase.value = i >= 1 ? guomao.texture : maps[i];
         guomaoNext.value = j >= 1 ? guomao.texture : maps[j];
       }
+    },
+    warmupMaps(limit = Infinity) {
+      for (let i = 0; i < maps.length && limit > 0; i++) {
+        if (maps[i]) continue;
+        ensureMap(i);
+        limit--;
+      }
+      return maps.every(Boolean);
     },
     update(camera) {
       sky.position.copy(camera.position);
@@ -235,6 +256,125 @@ class FinalOutputPass extends OutputPass {
     this.material.needsUpdate = true;
   }
 }
+
+class ScanCompositePass extends Pass {
+  constructor(renderPass) {
+    super();
+    this.renderPass = renderPass;
+    this.mode = 'off';
+    this.enabled = this.needsSwap = false;
+    this.uniforms = {
+      tCinema: { value: null },
+      tCloud: { value: null },
+      tDepth: { value: null },
+      uInvProj: { value: null },
+      uCamWorld: { value: null },
+      uScanProgress: { value: 0 },
+      uModeMix: { value: 0 },
+      uScanActive: { value: 0 },
+    };
+    this.quad = new FullScreenQuad(new THREE.ShaderMaterial({
+      name: 'TwinFlow_LiDAR_Composite',
+      uniforms: this.uniforms,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform sampler2D tCinema, tCloud, tDepth;
+        uniform mat4 uInvProj, uCamWorld;
+        uniform float uScanProgress, uModeMix, uScanActive;
+        void main() {
+          float depth = texture2D(tDepth, vUv).r;
+          vec2 ndc = vUv * 2.0 - 1.0;
+          vec4 view = uInvProj * vec4(ndc, depth * 2.0 - 1.0, 1.0);
+          vec3 viewPos = depth >= 0.99999 ? normalize(view.xyz) * 5000.0 : view.xyz / view.w;
+          vec3 world = (uCamWorld * vec4(viewPos, 1.0)).xyz;
+          float scanPos = clamp((world.z + world.x * 0.22 + 5750.0) / 11500.0, 0.0, 1.0);
+          float edge = mix(-0.09, 1.09, uScanProgress);
+          float localMix = ((1.0 - smoothstep(edge - 0.075, edge + 0.075, scanPos)) * 0.78
+            + uModeMix * 0.22) * smoothstep(0.0, 0.045, uModeMix);
+          vec3 color = mix(texture2D(tCinema, vUv).rgb, texture2D(tCloud, vUv).rgb, localMix);
+          float beam = (scanPos - edge) / 0.0085;
+          color += vec3(0.45, 0.90, 1.0) * exp(-beam * beam) * 2.3 * uScanActive;
+          gl_FragColor = vec4(color, 1.0);
+        }
+      `,
+    }));
+  }
+
+  setState({ mode, pointCloud, camera }) {
+    this.mode = mode;
+    this.pointCloud = pointCloud;
+    this.camera = camera;
+    this.enabled = mode !== 'off';
+    this.needsSwap = mode === 'sweep';
+    this.renderPass.enabled = mode !== 'direct';
+    if (this.enabled) this.ao.enabled = false;
+  }
+
+  composite(renderer, writeBuffer, readBuffer, cloudTexture, camera) {
+    const u = this.uniforms;
+    u.tCinema.value = readBuffer.texture;
+    u.tCloud.value = cloudTexture;
+    u.tDepth.value = readBuffer.depthTexture;
+    u.uInvProj.value = camera.projectionMatrixInverse;
+    u.uCamWorld.value = camera.matrixWorld;
+    renderer.setRenderTarget(writeBuffer);
+    this.quad.render(renderer);
+  }
+
+  warmup(renderer, writeBuffer, readBuffer, camera) {
+    const previous = renderer.getRenderTarget();
+    try {
+      this.composite(renderer, writeBuffer, readBuffer, readBuffer.texture, camera);
+    } finally {
+      renderer.setRenderTarget(previous);
+    }
+  }
+
+  render(renderer, writeBuffer, readBuffer) {
+    const { pointCloud, camera } = this;
+    if (this.mode === 'direct') {
+      renderer.setRenderTarget(readBuffer);
+      renderer.clear(true, true, true);
+      pointCloud.renderCloud(renderer, camera);
+      return;
+    }
+    if (!this.cloudTarget) {
+      this.cloudTarget = new THREE.WebGLRenderTarget(readBuffer.width, readBuffer.height, {
+        type: THREE.HalfFloatType,
+        samples: 0,
+        depthBuffer: true,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+      });
+    } else {
+      this.cloudTarget.setSize(readBuffer.width, readBuffer.height);
+    }
+    pointCloud.renderCloud(renderer, camera, this.cloudTarget);
+    const u = this.uniforms;
+    const scan = pointCloud.getScanUniforms();
+    u.uScanProgress.value = scan.uScanProgress.value;
+    u.uModeMix.value = scan.uModeMix.value;
+    u.uScanActive.value = scan.uScanActive.value;
+    this.composite(renderer, writeBuffer, readBuffer, this.cloudTarget.texture, camera);
+  }
+
+  dispose() {
+    this.cloudTarget?.dispose();
+    this.quad.material.dispose();
+    this.quad.dispose();
+  }
+}
+
 export function buildPipeline(renderer, scene, camera) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.02;
@@ -246,7 +386,10 @@ export function buildPipeline(renderer, scene, camera) {
   });
   const composer = new EffectComposer(renderer, target);
   composer.setPixelRatio(renderer.getPixelRatio());
-  composer.addPass(new RenderPass(scene, camera));
+  const renderPass = new RenderPass(scene, camera);
+  const scanPass = new ScanCompositePass(renderPass);
+  composer.addPass(renderPass);
+  composer.addPass(scanPass);
   const ao = new HalfGTAO(
     scene,
     camera,
@@ -264,10 +407,26 @@ export function buildPipeline(renderer, scene, camera) {
     },
   );
   ao.blendIntensity = 0.29;
+  scanPass.ao = ao;
   composer.addPass(ao);
   // UnrealBloomPass already downsamples its threshold target to 1/2 resolution internally.
   const bloom = createHDRBloom();
+  const renderBloom = bloom.render;
+  const cloudTints = bloom.bloomTintColors.map((color, i) => i === 0 ? color.clone().multiplyScalar(1.32) : new THREE.Vector3());
+  bloom.render = function (...args) {
+    if (scanPass.mode !== 'direct') return renderBloom.apply(this, args);
+    const { nMips, bloomTintColors } = this;
+    // The sharpest bloom level preserves the LiDAR points and arterial veins.
+    this.nMips = 1;
+    this.bloomTintColors = cloudTints;
+    try {
+      renderBloom.apply(this, args);
+    } finally {
+      this.nMips = nMips;
+      this.bloomTintColors = bloomTintColors;
+    }
+  };
   composer.addPass(bloom);
   composer.addPass(new FinalOutputPass());
-  return { composer, ao, bloom };
+  return { composer, renderPass, scanPass, ao, bloom };
 }

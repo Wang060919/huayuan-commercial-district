@@ -9,7 +9,7 @@ export function vehicleLamp(kind,night){
 
 /**
  * Instanced avenue traffic. Origins are at the road surface with local +Z forward.
- * The existing independent sports-car rig owns index 0. This module attaches its lights.
+ * The existing independent sports-car rig owns index 0. This module attaches its lights and supplies its distant sedan proxy.
  * The caller provides the live route poses in metres and yaw in radians.
  */
 export function addFleet(T, scene, cars) {
@@ -285,7 +285,10 @@ export function addFleet(T, scene, cars) {
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += vFleetEmissive;');
   };
   fleetSolidMat.customProgramCacheKey = () => 'fleet-solid-pbr-v1';
-  for (const [kind, ids] of Object.entries(fleets)) {
+  for (const [kind, fleetIds] of Object.entries(fleets)) {
+    const hasHeroFallback = kind === 'sedan' && cars[0]?.kind === 'hero';
+    // Keep the optional proxy in the last slot so it can be dropped by changing count.
+    const ids = hasHeroFallback ? [...fleetIds, 0] : fleetIds;
     if (!ids.length) continue;
     const sp = specs[kind],
       parts = new Map();
@@ -613,10 +616,18 @@ export function addFleet(T, scene, cars) {
       }
       const g = mergeGeometries(components, false);
       if (!g) throw new Error('车辆网格合并失败：' + kind);
+      const isLamp = [front, tail, beamMaterial, tailPoolMaterial].includes(mat);
+      // The proxy reuses the hero lighting. Supply a rear lamp if the hero's is on its hidden rig.
+      const partHasFallback = hasHeroFallback && (!isLamp || (mat === tail && nativeRearLamp));
+      const partIds = partHasFallback ? ids : fleetIds;
+      if (!partIds.length) {
+        for (const piece of new Set([g, ...geos, ...components])) piece.dispose();
+        continue;
+      }
       const ob = instantiate(
         mat,
         g,
-        ids.length,
+        partIds.length,
         kind +
           ' · ' +
           (mat === tail
@@ -629,20 +640,20 @@ export function addFleet(T, scene, cars) {
                   ? '尾光反射'
                   : '车体'),
       );
-      if ([front,tail,beamMaterial,tailPoolMaterial].includes(mat)) {
+      if (isLamp) {
         ob.material=mat.clone();
         lamps.push({kind,mat:ob.material,base:mat,texture:mat===beamMaterial || mat===tailPoolMaterial});
       }
       if (mat === coat)
-        ids.forEach((id, k) => ob.setColorAt(k, cars[id].color));
-      instances.push({ ob, ids });
+        partIds.forEach((id, k) => ob.setColorAt(k, cars[id].color));
+      instances.push({ ob, ids: partIds, hasHeroFallback: partHasFallback });
       for (const piece of new Set([...geos, ...components])) piece.dispose();
     }
     if (solidBatch.length) {
       const mergedSolid = mergeGeometries(solidBatch, false);
       if (!mergedSolid) throw new Error('车辆静态部件合并失败：' + kind);
       const ob = instantiate(fleetSolidMat, mergedSolid, ids.length, kind + ' · 车体');
-      instances.push({ ob, ids });
+      instances.push({ ob, ids, hasHeroFallback });
       for (const piece of solidBatch) piece.dispose();
     }
     if (!sp.axles.length) continue;
@@ -685,7 +696,7 @@ export function addFleet(T, scene, cars) {
       ids.length * 4,
       kind + ' · 转动轮辐',
     );
-    wheels.push({ ids, sp, tireOb, hubOb });
+    wheels.push({ ids, sp, tireOb, hubOb, hasHeroFallback });
   }
   // The hero lights also illuminate nearby vertical surfaces. All cars retain a separate low-beam footprint.
   const leading = new T.SpotLight(0xffe5bb, 59, 25, 0.24, 0.76, 2);
@@ -693,7 +704,7 @@ export function addFleet(T, scene, cars) {
   group.add(leading, leading.target);
   const vehicleMats = cars.map(() => new T.Matrix4());
   let lastNight=-1,lastWet=-1;
-  return function updateFleet(t, poseList,night,wet) {
+  return function updateFleet(t, poseList, night, wet, showWheels = true, heroFallback = false) {
     if(night!==lastNight || wet!==lastWet){
       leading.intensity=59*night*vehicleLamp('hero',night);
       for(const {kind,mat,base,texture} of lamps){
@@ -710,17 +721,22 @@ export function addFleet(T, scene, cars) {
       if (!pose) continue;
       vehicleMats[i].makeRotationY(pose[2]).setPosition(pose[0], pose[3], pose[1]);
     }
-    for (const { ids, ob } of instances) {
+    for (const { ids, ob, hasHeroFallback } of instances) {
+      ob.count = ids.length - Number(hasHeroFallback && !heroFallback);
       const arr = ob.instanceMatrix.array;
-      for (let k = 0; k < ids.length; k++) {
+      for (let k = 0; k < ob.count; k++) {
         vehicleMats[ids[k]].toArray(arr, k * 16);
       }
       ob.instanceMatrix.needsUpdate = true;
     }
-    for (const { ids, sp, tireOb, hubOb } of wheels) {
+    for (const { ids, sp, tireOb, hubOb, hasHeroFallback } of wheels) {
+      tireOb.visible = hubOb.visible = showWheels;
+      if (!showWheels) continue;
+      const count = ids.length - Number(hasHeroFallback && !heroFallback);
+      tireOb.count = hubOb.count = count * 4;
       const tireArr = tireOb.instanceMatrix.array;
       const hubArr = hubOb.instanceMatrix.array;
-      for (let k = 0; k < ids.length; k++) {
+      for (let k = 0; k < count; k++) {
         const id = ids[k],
           pose = poseList[id];
         if (!pose) continue;

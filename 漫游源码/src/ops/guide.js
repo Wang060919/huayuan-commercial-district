@@ -156,10 +156,34 @@ export function createStreetGuide(scene, camera, controlsBridge) {
   group.name = 'TwinFlow_StreetGuide';
   group.visible = false;
   const beacon = new THREE.Mesh(
-    new THREE.SphereGeometry(0.55, 20, 14),
-    new THREE.MeshBasicMaterial({ color: 0x39a8ff, toneMapped: false }),
+    new THREE.CircleGeometry(0.88, 32).rotateX(-Math.PI / 2),
+    new THREE.ShaderMaterial({
+      uniforms: {
+        cobalt: { value: new THREE.Color(0x1559dd) },
+        rim: { value: new THREE.Color(0x69c8ff) },
+      },
+      toneMapped: false,
+      vertexShader: 'varying vec2 mark; void main() { mark = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `
+        uniform vec3 cobalt, rim;
+        varying vec2 mark;
+        void main() {
+          vec2 p = 2.0 * mark - 1.0;
+          float r = length(p);
+          float bevel = smoothstep(0.78, 0.98, r);
+          float arm = abs(p.y - (0.38 - 1.18 * abs(p.x)));
+          float aa = clamp(fwidth(arm), 0.015, 0.13);
+          float arrow = (1.0 - smoothstep(0.112, 0.112 + aa, arm))
+            * (1.0 - smoothstep(0.48, 0.54, abs(p.x)));
+          vec3 color = mix(cobalt * (1.0 + 0.28 * p.y), rim, bevel * 0.84);
+          color += rim * exp(-arm * arm * 25.0) * 0.26;
+          gl_FragColor = vec4(mix(color, vec3(1.35), arrow), 1.0);
+          #include <colorspace_fragment>
+        }
+      `,
+    }),
   );
-  beacon.position.y = 1.15;
+  beacon.position.y = 0.28;
   const pulse = new THREE.Mesh(
     new THREE.PlaneGeometry(3.4, 3.4).rotateX(-Math.PI / 2),
     new THREE.ShaderMaterial({
@@ -183,7 +207,7 @@ export function createStreetGuide(scene, camera, controlsBridge) {
       `,
     }),
   );
-  pulse.position.y = 0.11;
+  pulse.position.y = 0.08;
   beacon.frustumCulled = pulse.frustumCulled = false;
   group.add(beacon, pulse);
   scene.add(group);
@@ -223,6 +247,7 @@ export function createStreetGuide(scene, camera, controlsBridge) {
     }
     group.position.copy(position);
     group.position.y = guideDisplayY(position.x, position.y, position.z, currentEdgeId);
+    beacon.rotation.y = Math.atan2(-tangent.x, -tangent.z);
   }
 
   function stop() {
@@ -291,6 +316,7 @@ export function createStreetGuide(scene, camera, controlsBridge) {
       if (!active) return;
       const elapsed = Number.isFinite(dt) ? Math.max(0, dt) : 0;
       pulse.material.uniforms.time.value += elapsed;
+      beacon.position.y = 0.28 + 0.035 * Math.sin(pulse.material.uniforms.time.value * 3.2);
       if (!paused) traveled = Math.min(path.length, traveled + elapsed * speedMps);
       sample();
       if (traveled >= path.length) {
@@ -312,10 +338,10 @@ export function createStreetGuide(scene, camera, controlsBridge) {
       heading.lerp(tangent, blend);
       if (heading.lengthSq() < EPSILON) heading.copy(tangent);
       heading.normalize();
-      targetEye.copy(group.position).addScaledVector(heading, -10);
-      targetEye.y += 4.1;
+      targetEye.copy(group.position).addScaledVector(heading, -8.8);
+      targetEye.y += 3.5;
       targetAim.copy(group.position).addScaledVector(heading, 16);
-      targetAim.y += 1.12;
+      targetAim.y += 1.45;
       const cameraBlend = 1 - Math.exp(-elapsed * 9);
       eye.lerp(targetEye, cameraBlend);
       aim.lerp(targetAim, cameraBlend);

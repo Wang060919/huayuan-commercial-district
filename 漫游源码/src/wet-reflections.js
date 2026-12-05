@@ -152,9 +152,10 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
 
 export function createWetReflections(T,scene,renderer,filmMode=false) {
   const u=surfaceState(T,scene), mirror=new T.PerspectiveCamera(), reflection=new T.Scene();
-  const target=new T.WebGLRenderTarget(640,368,{type:T.HalfFloatType,samples:filmMode?4:Math.min(2,renderer.capabilities.maxSamples),generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter,magFilter:T.LinearFilter,depthBuffer:true});
+  const target=new T.WebGLRenderTarget(filmMode?640:512,filmMode?368:288,{type:T.HalfFloatType,samples:filmMode?4:0,generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter,magFilter:T.LinearFilter,depthBuffer:true});
   target.texture.generateMipmaps=true;target.texture.name='雨后地面 · 同帧灯屏镜像';
   u.image.value=target.texture;
+  u.pixel.value.set(1/target.width,1/target.height);
   const hidden=new T.MeshBasicMaterial({visible:false});
   const cache=new Map(),pairs=[],tempColor=new T.Color(),originalColor=new T.Color(),lightDirection=new T.Vector3(),up=new T.Vector3(),point=new T.Vector3();
   const mirrorNight={value:1}, mirrorRetail={value:1}, mirrorFull={value:1};
@@ -248,9 +249,10 @@ export function createWetReflections(T,scene,renderer,filmMode=false) {
       m=sourceFor(ob.material,ob);
       if(!m)return;
     }
-    const proxy=ob.isInstancedMesh?new T.InstancedMesh(ob.geometry,m,ob.count):new T.Mesh(ob.geometry,m);
+    const proxy=ob.isInstancedMesh?new T.InstancedMesh(ob.geometry,m,ob.instanceMatrix.count):new T.Mesh(ob.geometry,m);
     const movingLens=ob.isInstancedMesh && /^(sedan|suv|bus|hero) · (近光灯|高亮尾灯)/.test(ob.name);
     if(ob.isInstancedMesh){
+      proxy.count=ob.count;
       if(movingLens){
         proxy.instanceMatrix.setUsage(T.DynamicDrawUsage);
         movingLenses.push([ob,proxy]);
@@ -260,8 +262,8 @@ export function createWetReflections(T,scene,renderer,filmMode=false) {
     }
     proxy.frustumCulled=ob.frustumCulled;proxy.matrixAutoUpdate=false;
     proxy.matrix.copy(ob.matrixWorld);proxy.matrixWorldNeedsUpdate=true;reflection.add(proxy);
-    // Clusters with static geometries are already stored in canonical world coordinates.
-    if(!movingLens && (ob.matrixAutoUpdate||ob.isInstancedMesh||ob.parent!==scene))pairs.push([ob,proxy]);
+    // Top-level static meshes already have their world transform copied into the proxy.
+    if(!movingLens)pairs.push([ob,proxy,ob.matrixAutoUpdate||ob.isInstancedMesh||ob.parent!==scene]);
   });
   let lastTime=-Infinity,lastTick=-Infinity,lastP0=0,lastP5=0,hadImage=false;
   const lastEye=new T.Vector3(),lastQ=new T.Quaternion(),drawing=new T.Vector2();
@@ -276,27 +278,40 @@ export function createWetReflections(T,scene,renderer,filmMode=false) {
   let captures=0;
   const nightClear=new T.Color(0x090e16), dayClear=new T.Color(0x8dacc8);
   const nightShell=basicOccluder.color.clone(),dayShell=new T.Color(0x747b82);
-  const maxW=filmMode?1280:640, scale=filmMode?.5:.42, hz=filmMode?21:12;
-  // Warm up reflection shaders at init to avoid first-transition stalls.
+  const maxW=filmMode?1280:512, scale=filmMode?.5:.36, hz=filmMode?21:6;
+  // Set up a camera for explicit shader warmup before the first capture.
   mirror.aspect=16/9;mirror.fov=50;mirror.near=.25;mirror.far=295;
   mirror.position.set(258.5,-4,-746);mirror.lookAt(307.5,.75,-705.54);
   mirror.updateProjectionMatrix();mirror.updateMatrixWorld(true);
-  const initTarget=renderer.getRenderTarget();
-  renderer.setRenderTarget(target);
-  renderer.compile(reflection,mirror);
-  renderer.setRenderTarget(initTarget);
+  let compiled=false;
+  function warmup() {
+    if(compiled)return;
+    const previousTarget=renderer.getRenderTarget();
+    renderer.setRenderTarget(target);
+    try {
+      renderer.compile(reflection,mirror);
+      compiled=true;
+    } finally {
+      renderer.setRenderTarget(previousTarget);
+    }
+  }
+  if(filmMode)warmup();
+  const proxyCenter=new T.Vector3();
   function update(camera,seconds,vehicles,wetness,rain,night,weatherTime) {
     u.wet.value=wetness; u.rain.value=rain; u.time.value=weatherTime;
     mirrorNight.value=night; mirrorRetail.value=Math.sqrt(Math.max(0,night));
     const h=.59,above=camera.position.y-h;
     u.amount.value=wetness*T.MathUtils.smoothstep(above,.03,.35)*(1.-T.MathUtils.smoothstep(above,28,76));
     if(u.amount.value<.004){hadImage=false;return;}
+    warmup();
     const p0=camera.projectionMatrix.elements[0],p5=camera.projectionMatrix.elements[5];
     const tick=Math.floor(seconds*hz+.00002);
     const turn=2*Math.acos(Math.min(1,Math.abs(lastQ.dot(camera.quaternion))));
-    const eyeStride=Math.min(2.0,.54+.027*Math.max(0,above));
+    const eyeStride=filmMode
+      ? Math.min(2.0,.54+.027*Math.max(0,above))
+      : Math.min(2.6,.72+.038*Math.max(0,above));
     const shift=lastEye.distanceToSquared(camera.position)>eyeStride*eyeStride;
-    const freshPose=turn>.074 || shift || Math.abs(p0-lastP0)+Math.abs(p5-lastP5)>.011;
+    const freshPose=turn>(filmMode?.074:.12) || shift || Math.abs(p0-lastP0)+Math.abs(p5-lastP5)>.011;
     // Reprojecting in world coordinates keeps a static road glint anchored during small camera motions.
     // Capturing into a wider frustum gives it a border for a few degrees of rotation between updates.
     if(hadImage && !freshPose && tick===lastTick && Math.abs(lastTime-seconds)<.19)return;
@@ -319,7 +334,22 @@ export function createWetReflections(T,scene,renderer,filmMode=false) {
     mirror.zoom=camera.zoom*.78;mirror.updateProjectionMatrix();mirror.updateMatrixWorld(true);
     u.matrix.value.multiplyMatrices(mirror.projectionMatrix,mirror.matrixWorldInverse);
     bounds.copy(u.matrix.value);mirrorFrustum.setFromProjectionMatrix(bounds);
-    for(const [ob,p] of pairs){p.matrix.copy(ob.matrixWorld);p.matrixWorldNeedsUpdate=true;p.visible=ob.visible;if(ob.isInstancedMesh)p.count=ob.count;}
+    for(const [ob,p,syncMatrix] of pairs){
+      p.visible=ob.visible;
+      for(let parent=ob.parent;p.visible && parent && parent!==scene;parent=parent.parent){
+        p.visible=parent.visible;
+      }
+      if(!p.visible)continue;
+      const localBounds=ob.isInstancedMesh?ob.boundingSphere:ob.geometry.boundingSphere;
+      if(localBounds){
+        proxyCenter.copy(localBounds.center).applyMatrix4(ob.matrixWorld);
+        const dx=proxyCenter.x-camera.position.x, dz=proxyCenter.z-camera.position.z;
+        p.visible=dx*dx+dz*dz<=265*265;
+        if(!p.visible)continue;
+      }
+      if(syncMatrix){p.matrix.copy(ob.matrixWorld);p.matrixWorldNeedsUpdate=true;}
+      if(ob.isInstancedMesh)p.count=ob.count;
+    }
     for(const [ob,p] of movingLenses){
       p.matrix.copy(ob.matrixWorld);p.matrixWorldNeedsUpdate=true;p.visible=ob.visible;let selected=0;
       for(let i=0;i<ob.count;i++){
@@ -354,5 +384,5 @@ export function createWetReflections(T,scene,renderer,filmMode=false) {
     captures++;
     renderer.render(reflection,mirror);renderer.setRenderTarget(oldTarget);renderer.setClearColor(originalColor,oldAlpha);renderer.shadowMap.enabled=oldShadow;
   }
-  return {update,get captures(){return captures;},get mix(){return u.amount.value;}};
+  return {update,warmup,get captures(){return captures;},get mix(){return u.amount.value;}};
 }

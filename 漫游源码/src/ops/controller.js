@@ -7,7 +7,7 @@ import { EDGE_MAP, groundYAt, isEdgeOpen } from './network.js';
 import { buildRoutePolyline3D, findBestRoute } from './routing.js';
 import { getEnvAtTime } from './simulation.js';
 import {
-  describeCounterfactual, describeSwapShowcase, escapeHtml,
+  describeCounterfactual, escapeHtml,
   exportOfflineHtmlReport, renderCopilotHtml, renderLedgerHtml,
 } from './report.js';
 
@@ -81,6 +81,10 @@ export function createOpsController({ engineClient, hooks }) {
   let speedIndex = 0;
   let role = 'B';
   let cloudDesired = false;
+  let lastCloudDesired;
+  let lastCloudVisible;
+  let eventChips;
+  let timelineTicks;
   let focusedId = null;
   let drawer = null;
   let storeCells = null;
@@ -139,10 +143,17 @@ export function createOpsController({ engineClient, hooks }) {
 
   function renderCloud() {
     const visible = cloudDesired && role === 'B' && hooks.isPointCloudEffectivelyActive();
-    ui.opsRenderCinema.classList.toggle('is-on', !visible);
-    ui.opsRenderCloud.classList.toggle('is-on', visible);
-    ui.opsCloudLegend.hidden = !visible;
-    pressed(ui.opsRenderModeBtn, cloudDesired);
+    if (cloudDesired === lastCloudDesired && visible === lastCloudVisible) return;
+    if (visible !== lastCloudVisible) {
+      ui.opsRenderCinema.classList.toggle('is-on', !visible);
+      ui.opsRenderCloud.classList.toggle('is-on', visible);
+      ui.opsCloudLegend.hidden = !visible;
+      lastCloudVisible = visible;
+    }
+    if (cloudDesired !== lastCloudDesired) {
+      pressed(ui.opsRenderModeBtn, cloudDesired);
+      lastCloudDesired = cloudDesired;
+    }
   }
 
   function renderClock() {
@@ -150,8 +161,19 @@ export function createOpsController({ engineClient, hooks }) {
     const clock = formatSimClock(simSec);
     const sliderValue = String(Math.floor(simSec / 60) * 60);
     if (ui.opsTimeSlider.value !== sliderValue) ui.opsTimeSlider.value = sliderValue;
+    const progress = `${((simSec - SIM_START_SEC) / (ARRIVAL_END_SEC - SIM_START_SEC) * 100).toFixed(2)}%`;
     setText(ui.opsTimePill, clock);
-    ui.opsTimePill.style.left = `${((simSec - SIM_START_SEC) / (ARRIVAL_END_SEC - SIM_START_SEC) * 100).toFixed(2)}%`;
+    ui.opsTimePill.style.left = progress;
+    ui.opsTimeSlider.style.background = `linear-gradient(to right, var(--ops-blue) 0% ${progress}, #e0e3e7 ${progress} 100%)`;
+    for (const { button, sec } of timelineTicks) button.classList.toggle('is-passed', simSec >= sec);
+    for (const { button, id, timeLabel } of eventChips) {
+      const { enabled, timeSec } = snapshot.config.events[id];
+      const triggered = enabled && simSec >= timeSec;
+      button.classList.toggle('is-triggered', triggered);
+      button.classList.toggle('is-armed', enabled && !triggered);
+      button.classList.toggle('is-off', !enabled);
+      setText(timeLabel, `${triggered ? '✓ ' : ''}${formatSimClock(timeSec)}`);
+    }
     setText(ui.opsEnvLabel, `${clock} · ${WEATHER[weather]}`);
     const timeKey = Math.round(simSecToEnvKey(simSec));
     for (const button of nodes(ui.opsEnvPopover, '[data-time]')) pressed(button, Number(button.dataset.time) === timeKey);
@@ -200,8 +222,8 @@ export function createOpsController({ engineClient, hooks }) {
   }
 
   function renderConfig() {
-    for (const button of nodes(ui.opsEventChips, '[data-event]')) {
-      const enabled = snapshot.config.events[button.dataset.event].enabled;
+    for (const { button, id } of eventChips) {
+      const { enabled } = snapshot.config.events[id];
       active(button, enabled);
       pressed(button, enabled);
     }
@@ -277,9 +299,28 @@ export function createOpsController({ engineClient, hooks }) {
     ui.opsSwapBox.hidden = false;
     setText(ui.opsSwapBox.querySelector('.ops-swap-title > span'),
       `增广置换链证明（${formatSimClock(showcase.nowSec)} · ${WEATHER[showcase.weather]}）`);
-    setText(ui.opsSwapSummary, describeSwapShowcase(showcase).join(' '));
+    const { greedy, mcmf, bExclusions } = showcase;
+    const delta = mcmf.onTimeCount - greedy.onTimeCount;
+    const rainExclusion = bExclusions.find(({ storeId, reasonCode }) =>
+      storeId === 'S05' && reasonCode === 'RAIN_LIMIT_EXCEEDED');
+    const outdoorSec = rainExclusion?.reasonDetail.match(/雨中露天 (\d+) 秒/)?.[1];
+    const rows = [
+      ['G_SHOW_A', '客组 A（带伞·耐露天）'],
+      ['G_SHOW_B', '客组 B（未带伞·0 露天）'],
+    ].map(([id, label]) => `<div class="ops-swap-row">
+      <strong>${escapeHtml(label)}</strong>
+      <div>贪心 ${escapeHtml(greedy.assignments[id]?.storeName ?? '未分配')} → 全局 ${escapeHtml(mcmf.assignments[id]?.storeName ?? '未分配')}</div>
+      ${id === 'G_SHOW_B' && outdoorSec != null
+        ? `<span class="ops-badge is-warn ops-swap-exclusion">万达坊 · 雨中露天 ${escapeHtml(outdoorSec)} 秒 &gt; 0 秒上限</span>`
+        : ''}
+    </div>`).join('');
+    ui.opsSwapSummary.innerHTML = `<div class="ops-kv-row ops-swap-kpi tnum">
+      <strong>按时入座：贪心 ${escapeHtml(greedy.onTimeCount)} 组 → 全局 ${escapeHtml(mcmf.onTimeCount)} 组</strong>
+      <span class="ops-badge is-ok">${escapeHtml(`${delta >= 0 ? '+' : ''}${delta}`)} 组</span>
+    </div>${rows}`;
     ui.opsCounterfactualOut.hidden = !counterfactual;
-    if (counterfactual) setText(ui.opsCounterfactualOut, describeCounterfactual(counterfactual));
+    if (counterfactual) setText(ui.opsCounterfactualOut, describeCounterfactual(counterfactual)
+      .replaceAll('S03', '正弘 B1').replaceAll('G_SHOW_A', 'A 组').replaceAll('G_SHOW_B', 'B 组'));
     hooks.setSwapShowcase(showcase, true, frameCamera);
     renderCopilot();
   }
@@ -882,6 +923,10 @@ export function createOpsController({ engineClient, hooks }) {
   }
 
   function bindTimeline() {
+    for (const { button, sec } of timelineTicks) onClick(button, () => {
+      setPlaying(false);
+      setClock(sec);
+    });
     listen(ui.opsTimeSlider, 'input', () => {
       setPlaying(false);
       setClock(Number(ui.opsTimeSlider.value));
@@ -898,7 +943,7 @@ export function createOpsController({ engineClient, hooks }) {
     });
   }
 
-  async function initialize() {
+  async function initialize(prefetchedSnapshot) {
     const ids = `opsTopbar opsSearchWrap opsSearchInput opsSearchResults opsRoleB opsRoleC
       opsPanel opsPanelB opsPanelC opsCleanBtn opsRestoreCleanBtn opsRenderModeBtn opsRenderCinema
       opsRenderCloud opsCloudLegend opsEnvBtn opsEnvLabel opsEnvPopover opsCollapseBtn opsStratList
@@ -911,8 +956,16 @@ export function createOpsController({ engineClient, hooks }) {
       opsCPreorderBtn opsCPreorderNote opsCCheckinBtn opsCResetBtn opsTimeline opsSimPlayBtn
       opsSimPlayIcon opsTimeSlider opsTimePill opsSpeedBtn`.split(/\s+/);
     ui = Object.fromEntries(ids.map((id) => [id, must(id)]));
+    eventChips = nodes(ui.opsEventChips, '[data-event]').map((button) => ({
+      button, id: button.dataset.event, timeLabel: button.firstElementChild,
+    }));
+    timelineTicks = nodes(ui.opsTimeline, '.ops-tick-btn').map((button) => ({
+      button, sec: Number(button.dataset.jumpSec),
+    }));
     simSec = Number(ui.opsTimeSlider.value);
-    snapshot = await dispatch('INIT');
+    const initialSnapshot = prefetchedSnapshot ?? await dispatch('INIT');
+    lifetime.signal.throwIfAborted();
+    snapshot = initialSnapshot;
     setDrawer(null);
     setPlaying(false);
     renderConfig();
@@ -924,8 +977,8 @@ export function createOpsController({ engineClient, hooks }) {
     return snapshot;
   }
 
-  function init() {
-    initPromise ??= initialize();
+  function init(prefetchedSnapshot = null) {
+    initPromise ??= initialize(prefetchedSnapshot);
     return initPromise;
   }
 

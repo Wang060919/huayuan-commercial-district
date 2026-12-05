@@ -2,6 +2,20 @@
 import { fringeBuildings, fringeWays } from './fringe-layout.js';
 import { fringeNature } from './fringe-nature.js';
 
+function triangulateRing(T, ring) {
+  if (ring.length === 3) return [[0, 1, 2]];
+  if (ring.length === 4) {
+    const turn = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    const [a, b, c, d] = ring;
+    const sign = Math.sign(turn(a, b, c));
+    if (sign && Math.sign(turn(b, c, d)) === sign &&
+        Math.sign(turn(c, d, a)) === sign && Math.sign(turn(d, a, b)) === sign) {
+      return [[0, 1, 2], [0, 2, 3]];
+    }
+  }
+  return T.ShapeUtils.triangulateShape(ring, []);
+}
+
 function contextWindows(T) {
   const width = 384,
     height = 256,
@@ -53,7 +67,8 @@ function contextWindows(T) {
 }
 export function addCityFringe(T, scene) {
   const radius = 2350,
-    dim = 2048;
+    dim = 1024,
+    textureScale = dim / 2048;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = dim;
   const ctx = canvas.getContext('2d');
@@ -75,7 +90,7 @@ export function addCityFringe(T, scene) {
   // Positions stay in world coordinates so window patterns repeat across tile edges.
   const tiles = new Map();
   function tileAt(x, z) {
-    const cell = Math.floor(x / 1100) + ':' + Math.floor(z / 1100);
+    const cell = Math.floor(x / 2400) + ':' + Math.floor(z / 2400);
     if (!tiles.has(cell)) {
       tiles.set(cell, { positions: [[], []], uvs: [[], []], colors: [[], []], lightLevels: [] });
     }
@@ -92,7 +107,7 @@ export function addCityFringe(T, scene) {
   for (let i = 0; i < 6800; i++) {
     const x = rnd() * dim,
       y = rnd() * dim,
-      r = 2 + rnd() * 13,
+      r = (2 + rnd() * 13) * textureScale,
       groupA = rnd() > 0.35,
       rot = rnd();
     (groupA ? specklesA : specklesB).push(x, y, r, r * 0.64, rot);
@@ -144,20 +159,27 @@ export function addCityFringe(T, scene) {
       ctx.fill('evenodd');
     }
   const k = dim / (2 * radius);
+  function makeLampStamp(center) {
+    const stamp = document.createElement('canvas');
+    stamp.width = stamp.height = 64;
+    const ctx = stamp.getContext('2d');
+    const shade = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    shade.addColorStop(0, center);
+    shade.addColorStop(0.39, 'rgba(172,125,81,.33)');
+    shade.addColorStop(1, 'rgba(98,103,102,0)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, 64, 64);
+    return stamp;
+  }
+  const arterialStamp = makeLampStamp('rgba(245,182,106,.83)');
+  const localStamp = makeLampStamp('rgba(190,167,132,.49)');
   function lampPool(x, z, angle, arterial) {
+    const stamp = arterial ? arterialStamp : localStamp;
     emit.save();
     emit.translate(coord(x), coord(z));
     emit.rotate(angle);
-    emit.scale(arterial ? 6.4 : 3.8, arterial ? 2.15 : 1.35);
-    const shade = emit.createRadialGradient(0, 0, 0, 0, 0, 1);
-    shade.addColorStop(
-      0,
-      arterial ? 'rgba(245,182,106,.83)' : 'rgba(190,167,132,.49)',
-    );
-    shade.addColorStop(0.39, 'rgba(172,125,81,.33)');
-    shade.addColorStop(1, 'rgba(98,103,102,0)');
-    emit.fillStyle = shade;
-    emit.fillRect(-1, -1, 2, 2);
+    emit.scale((arterial ? 6.4 : 3.8) * textureScale, (arterial ? 2.15 : 1.35) * textureScale);
+    emit.drawImage(stamp, -1, -1, 2, 2);
     emit.restore();
   }
   // Measure each building's proximity to the mapped arterial segments, indexing a 100 m neighborhood.
@@ -226,7 +248,7 @@ export function addCityFringe(T, scene) {
       ctx.save();
       ctx.setLineDash([k * 4.3, k * 7]);
       ctx.strokeStyle = '#777566';
-      ctx.lineWidth = 0.47;
+      ctx.lineWidth = 0.47 * textureScale;
       ctx.stroke();
       ctx.restore();
     }
@@ -319,8 +341,8 @@ export function addCityFringe(T, scene) {
     ctx.fillStyle = 'rgba(24,30,34,.24)';
     ctx.beginPath();
     points.forEach(([px, pz], idx) => {
-      if (idx) ctx.lineTo(coord(px) + 1, coord(pz) + 1);
-      else ctx.moveTo(coord(px) + 1, coord(pz) + 1);
+      if (idx) ctx.lineTo(coord(px) + textureScale, coord(pz) + textureScale);
+      else ctx.moveTo(coord(px) + textureScale, coord(pz) + textureScale);
     });
     ctx.closePath();
     ctx.fill();
@@ -328,7 +350,7 @@ export function addCityFringe(T, scene) {
     ctx.closePath();
     ctx.fillStyle = 'rgba(33,40,44,.35)';
     ctx.fill();
-    for (const tri of T.ShapeUtils.triangulateShape(ring, [])) {
+    for (const tri of triangulateRing(T, ring)) {
       const a = ring[tri[0]],
         b = ring[tri[1]],
         c = ring[tri[2]];
@@ -443,5 +465,8 @@ export function addCityFringe(T, scene) {
   );
   ground.position.y = -0.16;
   ground.name = '范围外 · 街区地面';
+  ground.userData.fringeTerrain = true;
+  scene.userData.fringeRoadGlow = roadGlow;
+  scene.userData.fringeRadius = radius;
   scene.add(ground);
 }

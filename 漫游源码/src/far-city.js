@@ -2,11 +2,25 @@
 // © OpenStreetMap contributors (ODbL); Wu et al. CNBH-10m, 2020 (CC BY 4.0).
 // Footprints and road positions are mapped. Heights use source tags, a local raster estimate,
 // then an area-based fallback. Distant small footprints are retained in the ground atlas.
+function triangulateRing(T, ring) {
+  if (ring.length === 3) return [[0, 1, 2]];
+  if (ring.length === 4) {
+    const turn = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    const [a, b, c, d] = ring;
+    const sign = Math.sign(turn(a, b, c));
+    if (sign && Math.sign(turn(b, c, d)) === sign &&
+        Math.sign(turn(c, d, a)) === sign && Math.sign(turn(d, a, b)) === sign) {
+      return [[0, 1, 2], [0, 2, 3]];
+    }
+  }
+  return T.ShapeUtils.triangulateShape(ring, []);
+}
+
 export function addFarCity(T,scene){
   const pack=atob(rings);
   // Each building belongs to one geographic sector; its vertices retain world-space coordinates.
   const sectors = new Map();
-  const sectorCount = 12;
+  const sectorCount = 6;
   function i16(offset){const v=pack.charCodeAt(offset)|(pack.charCodeAt(offset+1)<<8);return v>32767?v-65536:v;}
   let cursor=0;
   while(cursor<pack.length){
@@ -25,7 +39,7 @@ export function addFarCity(T,scene){
       return vertex.length/3-1;
     }
     const low=.05,top=low+h,roofs=ring.map(q=>point(q.x,top,q.y,.145,0,0,weight));
-    for(const [a,b,c] of T.ShapeUtils.triangulateShape(ring,[])){
+    for(const [a,b,c] of triangulateRing(T, ring)){
       if((ring[b].x-ring[a].x)*(ring[c].y-ring[a].y)-(ring[b].y-ring[a].y)*(ring[c].x-ring[a].x)>0)face.push(roofs[a],roofs[c],roofs[b]);
       else face.push(roofs[a],roofs[b],roofs[c]);
     }

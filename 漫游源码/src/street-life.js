@@ -765,16 +765,22 @@ function groundWalkingRoutes(root) {
   const ray = new THREE.Ray(new THREE.Vector3(), new THREE.Vector3(0,-1,0));
   return walkingRoutes.map(([x,z,ex,ez,speed]) => {
     const dx=ex-x, dz=ez-z, lengthSq=dx*dx+dz*dz, spans=[];
-    const bounds=new THREE.Box3(new THREE.Vector3(Math.min(x,ex),-2,Math.min(z,ez)),
-      new THREE.Vector3(Math.max(x,ex),1.5,Math.max(z,ez)));
+    const [minX, minZ, maxX, maxZ] = [Math.min(x, ex), Math.min(z, ez), Math.max(x, ex), Math.max(z, ez)];
+    const bounds = new THREE.Box3(new THREE.Vector3(minX, -2, minZ), new THREE.Vector3(maxX, 1.5, maxZ));
     for (const {mesh,box} of ground) {
       if (!box.intersectsBox(bounds)) continue;
       const {index, attributes:{position}}=mesh.geometry;
       const count=index ? index.count : position.count;
       for(let i=0;i<count;i+=3){
         for(let k=0;k<3;k++){
-          const p=points[k].fromBufferAttribute(position,index ? index.getX(i+k) : i+k).applyMatrix4(mesh.matrixWorld);
-          side[k]=dx*(p.z-z)-dz*(p.x-x);
+          points[k].fromBufferAttribute(position,index ? index.getX(i+k) : i+k).applyMatrix4(mesh.matrixWorld);
+        }
+        const [a, b, c] = points;
+        if (Math.max(a.x, b.x, c.x) < minX || Math.min(a.x, b.x, c.x) > maxX ||
+            Math.max(a.z, b.z, c.z) < minZ || Math.min(a.z, b.z, c.z) > maxZ) continue;
+        for (let k = 0; k < 3; k++) {
+          const p = points[k];
+          side[k] = dx * (p.z - z) - dz * (p.x - x);
         }
         if(side.every(v=>v>0) || side.every(v=>v<0)) continue;
         let lo=Infinity, hi=-Infinity;
@@ -863,7 +869,11 @@ function pedestrians(scene, root) {
     const soles=[...leftSoles.slice(0,4),...rightSoles.slice(0,4)].map(s=>s[1]);
     return {people, ob, pose, soles};
   });
-  return function update(t) {
+  function setVisible(visible) {
+    contacts.visible = visible;
+    for (const { ob } of groups) ob.visible = visible;
+  }
+  function update(t) {
     for (const {people, ob, pose, soles} of groups) {
       people.forEach(({route: {x,z,ex,ez,speed:v,heightAt}, i}, index) => {
         const len = Math.hypot(ex-x,ez-z), section = len/v, hold=.8, pair=section+hold;
@@ -905,7 +915,8 @@ function pedestrians(scene, root) {
       ob.morphTexture.needsUpdate=true;
     }
     contacts.instanceMatrix.needsUpdate=true;
-  };
+  }
+  return { setVisible, update };
 }
 
 const vec = (values) => new THREE.Vector3(...values);
@@ -1125,31 +1136,42 @@ export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null
   darkPatch.frustumCulled = false;
   scene.add(darkPatch);
   const dummy = new THREE.Object3D();
-  const updatePeople = pedestrians(scene, cityAsset.scene || cityAsset);
-  function update(t,night=1,wet=1,rain=0) {
+  const { setVisible: showPeople, update: updatePeople } = pedestrians(scene, cityAsset.scene || cityAsset);
+  function update(t, night = 1, wet = 1, rain = 0, cameraPos = null, forceFullDetail = false) {
     traffic.sample(t);
-    for (let i = 0; i < cars.length; i++) {
-      const [x, z, angle, groundY, travel] = vehiclePoses[i];
-      dummy.scale.setScalar(i === 0 ? 0 : 1);
-      dummy.rotation.set(0, angle, 0);
-      dummy.position.set(x, groundY, z);
-      dummy.updateMatrix();
-      if (i === 0) {
-        hero.position.copy(dummy.position);
-        hero.rotation.y = angle + Math.PI;
-        for (const w of wheels) w.rotation.x = travel / 0.339;
-        hero.updateMatrixWorld();
-      }
-      dummy.scale.setScalar(1);
-      dummy.position.y = groundY + 0.016;
-      dummy.updateMatrix();
-      darkPatch.setMatrixAt(i, dummy.matrix);
+    const altitude = cameraPos ? cameraPos.y : 0;
+    const showContacts = forceFullDetail || altitude <= 110;
+    const [heroX, heroZ, heroYaw, heroY, heroTravel] = vehiclePoses[0];
+    hero.position.set(heroX, heroY, heroZ);
+    if (forceFullDetail || !cameraPos) {
+      hero.visible = true;
+    } else {
+      const distSq = (hero.position.x - cameraPos.x) ** 2 + (hero.position.z - cameraPos.z) ** 2;
+      hero.visible = altitude <= 85 && distSq <= 145 * 145;
     }
-    darkPatch.instanceMatrix.needsUpdate = true;
-    updateFleet(t, vehiclePoses,night,wet);
-    updateAvenue(t, vehiclePoses,night,wet,rain);
+    if (hero.visible) {
+      hero.rotation.y = heroYaw + Math.PI;
+      for (const w of wheels) w.rotation.x = heroTravel / 0.339;
+      hero.updateMatrixWorld();
+    }
+
+    darkPatch.visible = showContacts;
+    if (showContacts) {
+      for (let i = 0; i < cars.length; i++) {
+        const [x, z, angle, groundY] = vehiclePoses[i];
+        dummy.rotation.y = angle;
+        dummy.position.set(x, groundY + 0.016, z);
+        dummy.updateMatrix();
+        darkPatch.setMatrixAt(i, dummy.matrix);
+      }
+      darkPatch.instanceMatrix.needsUpdate = true;
+    }
+    const showWheels = forceFullDetail || altitude <= 75;
+    updateFleet(t, vehiclePoses, night, wet, showWheels, !hero.visible);
+    updateAvenue(t, vehiclePoses, night, wet, rain);
     updateSignals(t);
-    updatePeople(t);
+    showPeople(showContacts);
+    if (showContacts) updatePeople(t);
   }
   update(0);
   return { update, track: traffic.track, vehiclePoses };
