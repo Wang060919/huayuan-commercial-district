@@ -1,0 +1,33 @@
+{
+  "uv_stats": {
+    "bank": {
+      "objects": 126,
+      "baked_polys": 131905,
+      "uv_coverage_pct": 34.5
+    },
+    "zhenghong": {
+      "objects": 155,
+      "baked_polys": 158128,
+      "uv_coverage_pct": 43.4
+    },
+    "guomao": {
+      "objects": 44,
+      "baked_polys": 109763,
+      "uv_coverage_pct": 38.13
+    }
+  },
+  "atlases": {
+    "bank": {
+      "ao_kb": 1171.2,
+      "gi_kb": 1673.5
+    },
+    "zhenghong": {
+      "ao_kb": 1702.0,
+      "gi_kb": 1971.6
+    },
+    "guomao": {
+      "ao_kb": 1534.8,
+      "gi_kb": 1280.9
+    }
+  }
+}

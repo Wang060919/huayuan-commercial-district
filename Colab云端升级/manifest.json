@@ -1,0 +1,18 @@
+{
+  "source_blend": "花园路商圈·建筑展示版.blend",
+  "atlases": {
+    "bank": {
+      "object_count": 121,
+      "polys": 96689
+    },
+    "zhenghong": {
+      "object_count": 185,
+      "polys": 172008
+    },
+    "guomao": {
+      "object_count": 42,
+      "polys": 142987
+    }
+  },
+  "trimmed_objects_removed": 577
+}

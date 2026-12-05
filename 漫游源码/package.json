@@ -1,0 +1,24 @@
+{
+  "name": "twinflow-huayuan-viewer",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "optimize-glb": "node scripts/optimize-glb.mjs",
+    "build:colab": "node scripts/optimize-glb.mjs ../花园路商圈·Colab升级版.glb ../花园路商圈·Colab升级版-web.glb && node build.mjs ../花园路商圈·Colab升级版-web.glb ../商圈漫游-Colab升级版.html"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "draco3dgltf": "^1.5.9",
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,447 @@
+// Nearby context comes from mapped footprint rings in metre coordinates. At this scale heights are illustrative when unavailable.
+import { fringeBuildings, fringeWays } from './fringe-layout.js';
+import { fringeNature } from './fringe-nature.js';
+
+function contextWindows(T) {
+  const width = 384,
+    height = 256,
+    tiles = 8;
+  function makeMap(emit) {
+    const cv = document.createElement('canvas');
+    cv.width = width;
+    cv.height = height;
+    const c = cv.getContext('2d');
+    c.fillStyle = emit ? '#000' : '#939898';
+    c.fillRect(0, 0, width, height);
+    for (let f = 0; f < 8; f++)
+      for (let j = 0; j < tiles; j++) {
+        const x = j * 48,
+          y = f * 32;
+        const band = f % 4 === 0 && j <= 4,
+          pair = Math.floor(j / 2),
+          lot = (f >> 1) * 7 + pair * 13;
+        const light = band || lot % 8 < 3,
+          cool = lot % 5 === 3;
+        c.fillStyle = emit
+          ? light
+            ? cool
+              ? '#a8d2e6'
+              : '#ffcc82'
+            : '#090d14'
+          : light
+            ? '#bbb5a8'
+            : '#697682';
+        const paneWidth = j % 4 === 3 ? 24 : 35;
+        c.fillRect(x + 6, y + 5, paneWidth, 20);
+        c.fillStyle = emit ? 'rgba(12,17,19,.48)' : '#778388';
+        c.fillRect(x + 6 + paneWidth * 0.51, y + 5, 1.8, 20);
+        c.fillRect(x + 7, y + 17, paneWidth - 1, 1);
+        if ((j + f) % 3 === 0) {
+          c.fillStyle = emit ? 'rgba(12,17,19,.64)' : '#8d9396';
+          c.fillRect(x + 6, y + 5, paneWidth, 5 + ((j + f) % 8));
+        }
+        c.fillStyle = emit ? '#000' : '#9ea3a2';
+        c.fillRect(x + 4, y + 26, paneWidth + 4, 1.5);
+      }
+    const map = new T.CanvasTexture(cv);
+    map.colorSpace = T.SRGBColorSpace;
+    map.wrapS = map.wrapT = T.RepeatWrapping;
+    map.anisotropy = 4;
+    return map;
+  }
+  return [makeMap(false), makeMap(true)];
+}
+export function addCityFringe(T, scene) {
+  const radius = 2350,
+    dim = 2048;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = dim;
+  const ctx = canvas.getContext('2d');
+  const glow = document.createElement('canvas');
+  glow.width = glow.height = dim;
+  const emit = glow.getContext('2d');
+  emit.fillStyle = '#000';
+  emit.fillRect(0, 0, dim, dim);
+  ctx.fillStyle = '#414b51';
+  ctx.fillRect(0, 0, dim, dim);
+  const coord = (v) => (0.5 + v / (2 * radius)) * dim;
+  function path(points) {
+    ctx.beginPath();
+    points.forEach(([x, z], i) => {
+      if (i) ctx.lineTo(coord(x), coord(z));
+      else ctx.moveTo(coord(x), coord(z));
+    });
+  }
+  // Positions stay in world coordinates so window patterns repeat across tile edges.
+  const tiles = new Map();
+  function tileAt(x, z) {
+    const cell = Math.floor(x / 1100) + ':' + Math.floor(z / 1100);
+    if (!tiles.has(cell)) {
+      tiles.set(cell, { positions: [[], []], uvs: [[], []], colors: [[], []], lightLevels: [] });
+    }
+    return tiles.get(cell);
+  }
+  const outside = ([x, z]) => Math.max(0, Math.abs(x) - 375, Math.abs(z) - 955);
+  const ordered = fringeBuildings
+    .slice()
+    .sort((a, b) => outside(b[1][0]) - outside(a[1][0]));
+  let seed = 932173;
+  const rnd = () =>
+    (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const specklesA = [], specklesB = [];
+  for (let i = 0; i < 6800; i++) {
+    const x = rnd() * dim,
+      y = rnd() * dim,
+      r = 2 + rnd() * 13,
+      groupA = rnd() > 0.35,
+      rot = rnd();
+    (groupA ? specklesA : specklesB).push(x, y, r, r * 0.64, rot);
+  }
+  const drawEllipseBatch = (style, list) => {
+    ctx.fillStyle = style;
+    ctx.beginPath();
+    for (let i = 0; i < list.length; i += 5) {
+      const x = list[i], y = list[i + 1], rx = list[i + 2], ry = list[i + 3], rot = list[i + 4];
+      ctx.moveTo(x + rx * Math.cos(rot), y + rx * Math.sin(rot));
+      ctx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+    }
+    ctx.fill();
+  };
+  drawEllipseBatch('rgba(52,66,56,.21)', specklesA);
+  drawEllipseBatch('rgba(108,108,88,.13)', specklesB);
+  // Canopy groups in the zoo east of Huayuan Road, under the mapped water,
+  // buildings and paths drawn below. Heights and planting are illustrative.
+  let parkSeed=41209;
+  const parkRandom=()=>((parkSeed=Math.imul(parkSeed,1664525)+1013904223>>>0)/4294967296);
+  const inZoo=(x,z)=>x>375 && x<910 && z>-310 && z<322 &&
+    ((x-605)/327)**2+((z-5)/365)**2<1;
+  const zooA = [], zooB = [], zooHi = [];
+  for(let i=0;i<5600;i++){
+    const x=375+535*parkRandom(),z=-310+632*parkRandom();
+    if(!inZoo(x,z)) continue;
+    const r=(2.8+parkRandom()*6.3)*dim/(2*radius);
+    const dark=parkRandom()<.52;
+    const rot=parkRandom()*2;
+    const cx=coord(x), cy=coord(z);
+    (dark?zooA:zooB).push(cx, cy, r, r*.74, rot);
+    zooHi.push(cx-r*.30, cy-r*.20, r*.50, r*.34, 0);
+  }
+  drawEllipseBatch('#344d46', zooA);
+  drawEllipseBatch('#465e4e', zooB);
+  drawEllipseBatch('rgba(122,143,112,.28)', zooHi);
+  for (const layer of ['park', 'water'])
+    for (const [kind, rings] of fringeNature) {
+      if (kind !== layer) continue;
+      ctx.beginPath();
+      for (const ring of rings) {
+        ring.forEach(([x, z], i) => {
+          if (i === 0) ctx.moveTo(coord(x), coord(z));
+          else ctx.lineTo(coord(x), coord(z));
+        });
+        ctx.closePath();
+      }
+      ctx.fillStyle = kind === 'water' ? '#364d5c' : '#424f48';
+      ctx.fill('evenodd');
+    }
+  const k = dim / (2 * radius);
+  function lampPool(x, z, angle, arterial) {
+    emit.save();
+    emit.translate(coord(x), coord(z));
+    emit.rotate(angle);
+    emit.scale(arterial ? 6.4 : 3.8, arterial ? 2.15 : 1.35);
+    const shade = emit.createRadialGradient(0, 0, 0, 0, 0, 1);
+    shade.addColorStop(
+      0,
+      arterial ? 'rgba(245,182,106,.83)' : 'rgba(190,167,132,.49)',
+    );
+    shade.addColorStop(0.39, 'rgba(172,125,81,.33)');
+    shade.addColorStop(1, 'rgba(98,103,102,0)');
+    emit.fillStyle = shade;
+    emit.fillRect(-1, -1, 2, 2);
+    emit.restore();
+  }
+  // Measure each building's proximity to the mapped arterial segments, indexing a 100 m neighborhood.
+  const grid = new Map(),
+    gridStep = 100;
+  function key(i, j) {
+    return i + ':' + j;
+  }
+  for (const [w, pts] of fringeWays) {
+    if (w < 8) continue;
+    for (let i = 1; i < pts.length; i++) {
+      const [ax, az] = pts[i - 1],
+        [bx, bz] = pts[i],
+        dx = bx - ax,
+        dz = bz - az,
+        l2 = dx * dx + dz * dz;
+      if (l2 < 1) continue;
+      const segment = { ax, az, dx, dz, l2, w };
+      for (
+        let gx = Math.floor((Math.min(ax, bx) - 110) / gridStep);
+        gx <= Math.floor((Math.max(ax, bx) + 110) / gridStep);
+        gx++
+      )
+        for (
+          let gz = Math.floor((Math.min(az, bz) - 110) / gridStep);
+          gz <= Math.floor((Math.max(az, bz) + 110) / gridStep);
+          gz++
+        ) {
+          const cell = key(gx, gz);
+          if (!grid.has(cell)) grid.set(cell, []);
+          grid.get(cell).push(segment);
+        }
+    }
+  }
+  function corridor(x, z) {
+    let level = 0;
+    for (const q of grid.get(
+      key(Math.floor(x / gridStep), Math.floor(z / gridStep)),
+    ) || []) {
+      const u = Math.min(
+        1,
+        Math.max(0, ((x - q.ax) * q.dx + (z - q.az) * q.dz) / q.l2),
+      );
+      const dist = Math.hypot(x - q.ax - q.dx * u, z - q.az - q.dz * u);
+      level = Math.max(
+        level,
+        Math.exp(-dist / (q.w >= 10 ? 35 : 23)) * (q.w >= 10 ? 1 : 0.53),
+      );
+    }
+    return level;
+  }
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const [width, points] of fringeWays) {
+    if (points.length < 2) continue;
+    const major = width >= 10,
+      collector = width >= 6;
+    path(points);
+    ctx.strokeStyle = major ? '#978d76' : collector ? '#727675' : '#5c6260';
+    ctx.lineWidth = ((width + 3) * dim) / (2 * radius);
+    ctx.stroke();
+    ctx.strokeStyle = major ? '#39404b' : collector ? '#444c54' : '#50585a';
+    ctx.lineWidth = (width * dim) / (2 * radius);
+    ctx.stroke();
+    if (major) {
+      ctx.save();
+      ctx.setLineDash([k * 4.3, k * 7]);
+      ctx.strokeStyle = '#777566';
+      ctx.lineWidth = 0.47;
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (width >= 8) {
+      emit.save();
+      emit.lineCap = 'round';
+      emit.lineJoin = 'round';
+      emit.beginPath();
+      points.forEach(([x, z], i) =>
+        i ? emit.lineTo(coord(x), coord(z)) : emit.moveTo(coord(x), coord(z)),
+      );
+      const cycle =
+        (Math.floor(Math.abs(points[0][0] + points[0][1]) * 0.21) % 55) * k;
+      emit.setLineDash([k * 102, k * 21, k * 44, k * 16]);
+      emit.lineDashOffset = cycle;
+      emit.strokeStyle = major
+        ? 'rgba(124,117,98,.35)'
+        : 'rgba(93,105,106,.25)';
+      emit.lineWidth = width * k * 1.11;
+      emit.stroke();
+      emit.strokeStyle = major
+        ? 'rgba(170,143,100,.39)'
+        : 'rgba(112,115,110,.29)';
+      emit.lineWidth = width * k * 0.28;
+      emit.stroke();
+      emit.restore();
+    }
+    const parkPath=width<6 && points.some(([x,z])=>inZoo(x,z));
+    if (width >= 6 || parkPath) {
+      const pitch = parkPath ? 36 : major ? 29 : 48;
+      let acc = 0;
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1],
+          b = points[i],
+          dx = b[0] - a[0],
+          dz = b[1] - a[1],
+          L = Math.hypot(dx, dz);
+        if (L < 0.01) continue;
+        for (let t = pitch - (acc % pitch); t <= L; t += pitch) {
+          const side = Math.floor((acc + t) / pitch) % 2 === 0 ? 1 : -1;
+          lampPool(
+            a[0] + (dx * t) / L - (dz / L) * (width * 0.43 + 1) * side,
+            a[1] + (dz * t) / L + (dx / L) * (width * 0.43 + 1) * side,
+            Math.atan2(dz, dx),
+            major,
+          );
+        }
+        acc += L;
+      }
+    }
+  }
+  function vertex(tile, which, x, y, z, u, v, color) {
+    const { positions, uvs, colors } = tile;
+    positions[which].push(x, y, z);
+    uvs[which].push(u, v);
+    colors[which].push(color.r, color.g, color.b);
+  }
+  const wall = new T.Color(),
+    roof = new T.Color();
+  for (const [recordedHeight, points] of ordered) {
+    if (points.length < 3) continue;
+    const ring = points.map(([x, z]) => new T.Vector2(x, z));
+    let area = Math.abs(T.ShapeUtils.area(ring));
+    if (area < 25) continue;
+    const cx = ring.reduce((sum, p) => sum + p.x, 0) / ring.length,
+      cz = ring.reduce((sum, p) => sum + p.y, 0) / ring.length;
+    const tile = tileAt(cx, cz);
+    const seed = rnd();
+    const h =
+      recordedHeight > 0
+        ? recordedHeight
+        : Math.min(
+            49,
+            Math.max(4.5, 4 + Math.sqrt(area) * (0.35 + seed * 0.42)) +
+              (area > 380 && seed > 0.77 ? 12 : 0),
+          );
+    const blockX = Math.floor(points[0][0] / 82),
+      blockZ = Math.floor(points[0][1] / 79);
+    const district = 0.5 + 0.5 * Math.sin(blockX * 4.35 + blockZ * 7.1);
+    wall.setHSL(
+      0.08 + district * 0.45,
+      0.04 + seed * 0.07,
+      0.42 + district * 0.14 + seed * 0.08,
+    );
+    roof.setHSL(
+      0.053 + district * 0.47,
+      0.062 + seed * 0.08,
+      0.095 + district * 0.075 + seed * 0.076,
+    );
+    ctx.fillStyle = 'rgba(24,30,34,.24)';
+    ctx.beginPath();
+    points.forEach(([px, pz], idx) => {
+      if (idx) ctx.lineTo(coord(px) + 1, coord(pz) + 1);
+      else ctx.moveTo(coord(px) + 1, coord(pz) + 1);
+    });
+    ctx.closePath();
+    ctx.fill();
+    path(points);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(33,40,44,.35)';
+    ctx.fill();
+    for (const tri of T.ShapeUtils.triangulateShape(ring, [])) {
+      const a = ring[tri[0]],
+        b = ring[tri[1]],
+        c = ring[tri[2]];
+      const points3 =
+        (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0
+          ? [a, c, b]
+          : [a, b, c];
+      for (const q of points3) vertex(tile, 1, q.x, h, q.y, q.x / 8, q.y / 8, roof);
+    }
+    const winding = T.ShapeUtils.area(ring) > 0;
+    const texScale = 22 + seed * 9,
+      floorSpacing = h > 22 ? 3.3 : 3.04;
+    const texU = Math.floor(seed * 8) / 8,
+      texV = Math.floor(district * 7) / 8;
+    const access = corridor(cx, cz);
+    const toCore = Math.max(0, Math.abs(cx) - 375, Math.abs(cz) - 955);
+    const near = 1 - T.MathUtils.smoothstep(toCore, 0, 340);
+    const activity =
+      (0.23 + 0.67 * access + 0.3 * district * district + 0.24 * near) *
+      (0.8 + 0.2 * seed);
+    const streetWarmth = 0.24 + 0.55 * access + 0.2 * district;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i],
+        b = ring[(i + 1) % ring.length];
+      const l = a.distanceTo(b) / texScale;
+      const verts = [
+        [a.x, 0, a.y, texU, texV],
+        [b.x, 0, b.y, l + texU, texV],
+        [b.x, h, b.y, l + texU, h / (floorSpacing * 8) + texV],
+        [a.x, h, a.y, texU, h / (floorSpacing * 8) + texV],
+      ];
+      for (const id of winding ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3]) {
+        vertex(tile, 0, ...verts[id], wall);
+        tile.lightLevels.push(activity, streetWarmth);
+      }
+    }
+  }
+  const geometryPart = (pos, uv, col) => {
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+    g.setAttribute('color', new T.Float32BufferAttribute(col, 3));
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    return g;
+  };
+  const win = contextWindows(T);
+  for (const part of [0, 1]) {
+    const mat = new T.MeshStandardMaterial({
+      vertexColors: true,
+      map: part === 0 ? win[0] : null,
+      emissive: part === 0 ? 0xfff7e7 : 0x000000,
+      emissiveMap: part === 0 ? win[1] : null,
+      emissiveIntensity: 0.74,
+      roughness: 0.88,
+    });
+    if (part === 0) {
+      mat.onBeforeCompile = (shader) => {
+        shader.vertexShader =
+          'attribute vec2 urbanLight;varying vec2 vUrbanLight;varying vec3 districtPos;\n' +
+          shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            '#include <begin_vertex>\n districtPos=position;vUrbanLight=urbanLight;',
+          );
+        shader.fragmentShader =
+          'varying vec2 vUrbanLight;varying vec3 districtPos;\n' +
+          shader.fragmentShader.replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+          vec2 block=floor(districtPos.xz/79.);
+          float district=fract(sin(dot(block,vec2(23.67,63.71)))*4537.3);
+          float rooms=fract(sin(dot(floor(districtPos.xz/12.4),vec2(19.51,38.21))+floor(districtPos.y/6.3)*7.91)*1637.1);
+          float lamp=smoothstep(.16,.82,rooms*.61+district*.39);
+          vec3 warmth=mix(vec3(.35,.59,.98),vec3(1.,.82,.59),vUrbanLight.y);
+          totalEmissiveRadiance*=warmth*(.07+2.06*lamp*lamp)*vUrbanLight.x;
+          totalEmissiveRadiance+=vec3(.21,.12,.053)*(1.-smoothstep(1.1,3.3,districtPos.y))*lamp*vUrbanLight.x;
+        `,
+          );
+      };
+      mat.customProgramCacheKey = () => 'metropolitan-occupied-rooms-2';
+    }
+    for (const [cell, tile] of tiles) {
+      const geometry = geometryPart(tile.positions[part], tile.uvs[part], tile.colors[part]);
+      if (part === 0) {
+        geometry.setAttribute('urbanLight', new T.Float32BufferAttribute(tile.lightLevels, 2));
+      }
+      const mesh = new T.Mesh(geometry, mat);
+      mesh.name = '研究区外 · 测绘轮廓简模 ' + cell;
+      mesh.matrixAutoUpdate = false;
+      scene.add(mesh);
+    }
+  }
+  const map = new T.CanvasTexture(canvas);
+  map.colorSpace = T.SRGBColorSpace;
+  map.anisotropy = 4;
+  const roadGlow = new T.CanvasTexture(glow);
+  roadGlow.colorSpace = T.SRGBColorSpace;
+  roadGlow.anisotropy = 4;
+  const plane = new T.PlaneGeometry(2 * radius, 2 * radius).rotateX(
+    -Math.PI / 2,
+  );
+  const ground = new T.Mesh(
+    plane,
+    new T.MeshStandardMaterial({
+      map,
+      emissiveMap: roadGlow,
+      emissive: 0xffe7b2,
+      emissiveIntensity: 1.13,
+      roughness: 0.92,
+      color: 0xacb3bb,
+    }),
+  );
+  ground.position.y = -0.16;
+  ground.name = '范围外 · 街区地面';
+  scene.add(ground);
+}

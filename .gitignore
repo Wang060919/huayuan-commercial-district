@@ -1,0 +1,15 @@
+# Dependencies & caches
+漫游源码/node_modules/
+**/__pycache__/
+*.pyc
+.DS_Store
+*.tmp
+.twinflow-*.html
+
+# Large source/delivery binaries (>50 MiB or Blender/archive packs) — hosted in GitHub Release v1.0-assets
+*.blend
+Colab云端升级/*.zip
+花园路商圈·Colab升级版.glb
+花园路商圈·建筑展示版.glb
+花园路商圈·建筑巡游.mp4
+商圈漫游.html
