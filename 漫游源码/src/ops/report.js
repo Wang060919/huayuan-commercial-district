@@ -22,7 +22,7 @@ function table(headers, rows) {
 }
 
 function sensitivityTable(sensitivity) {
-  return table(['参数', '人工', '贪心', 'AI', '较贪心 pp'], sensitivity.map((row) => [
+  return table(['参数', '人工', '贪心', 'AI', '较贪心（百分点）'], sensitivity.map((row) => [
     row.label, pct(row.baselineRate), pct(row.greedyRate), pct(row.mcmfRate), signed(row.deltaGreedyPp),
   ]));
 }
@@ -64,7 +64,7 @@ export function renderCopilotHtml({ summary, strategyId, showcase, counterfactua
   const hasSwap = showcase?.diffChains.length > 0;
   return `<section class="ops-step-box">
     <div class="ops-kv-row"><strong>调度诊断</strong><span class="ops-badge is-blue">${escapeHtml(STRATEGIES[strategyId].label)}</span></div>
-    <div class="ops-note">${suite.demandCount} 组同源需求 · 全局较人工 ${signed(mcmfVsBaselinePp)} pp · 较贪心 ${signed(mcmfVsGreedyPp)} pp。</div>
+    <div class="ops-note">${suite.demandCount} 组同源需求 · 全局较人工 ${signed(mcmfVsBaselinePp)} 个百分点 · 较贪心 ${signed(mcmfVsGreedyPp)} 个百分点。</div>
     <div class="ops-note">${activeEvents.length ? escapeHtml(activeEvents.join('；')) + '。' : '四类事件均已关闭。'}</div>
     <div class="ops-note">人工基线依赖迎宾熟悉的近店，贪心先到先占最低代价桌。全局求解器替代人工逐组判断去哪家、哪张桌应留给哪组，把桌型、等位、营业窗和可达性放进同一轮分配。${hasSwap ? '置换链展示了如何将可绕行客组调到备选门店，释放零露天稀缺桌。' : ''}</div>
     ${counterfactual ? `<div><span class="ops-badge is-warn">反事实</span> ${escapeHtml(describeCounterfactual(counterfactual))}</div>` : ''}
@@ -151,7 +151,7 @@ th{background:#f8f9fa;color:#3c4043}tr:hover td{background:#f8f9fa}
     STRATEGIES[meta.strategyId].label, pct(kpis.onTimeRate), pct(kpis.relayUtilization),
     kpis.avgDivertWalkMin.toFixed(1), kpis.totalOutdoorSec, kpis.abandonedTotal, meta.digest,
   ]))}</div>
-<p>全局较人工 ${signed(suite.deltas.mcmfVsBaselinePp)} pp · 较贪心 ${signed(suite.deltas.mcmfVsGreedyPp)} pp</p></section>
+<p>全局较人工 ${signed(suite.deltas.mcmfVsBaselinePp)} 个百分点 · 较贪心 ${signed(suite.deltas.mcmfVsGreedyPp)} 个百分点</p></section>
 <section><h2>增广置换链证明</h2>${showcase ? `
 <p class="note">${clock(showcase.nowSec)} · ${escapeHtml(showcase.weather)} · J/H ${showcase.netState.jhClosed ? '封控' : '开放'}</p>
 ${describeSwapShowcase(showcase).map((line) => `<p>${escapeHtml(line)}</p>`).join('')}

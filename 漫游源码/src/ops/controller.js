@@ -82,7 +82,7 @@ export function createOpsController({ engineClient, hooks }) {
   let role = 'B';
   let cloudDesired = false;
   let lastCloudDesired;
-  let lastCloudVisible;
+  let lastCloudVisible, lastLegendKey;
   let eventChips;
   let timelineTicks;
   let focusedId = null;
@@ -143,11 +143,16 @@ export function createOpsController({ engineClient, hooks }) {
 
   function renderCloud() {
     const visible = cloudDesired && role === 'B' && hooks.isPointCloudEffectivelyActive();
+    const legendKey = role === 'B' ? (visible ? 'cloud' : 'cinema') : '';
+    if (legendKey !== lastLegendKey) {
+      ui.opsCloudLegend.hidden = !legendKey;
+      if (legendKey) ui.opsCloudLegend.dataset.mode = legendKey;
+      lastLegendKey = legendKey;
+    }
     if (cloudDesired === lastCloudDesired && visible === lastCloudVisible) return;
     if (visible !== lastCloudVisible) {
       ui.opsRenderCinema.classList.toggle('is-on', !visible);
       ui.opsRenderCloud.classList.toggle('is-on', visible);
-      ui.opsCloudLegend.hidden = !visible;
       lastCloudVisible = visible;
     }
     if (cloudDesired !== lastCloudDesired) {
@@ -174,7 +179,7 @@ export function createOpsController({ engineClient, hooks }) {
       button.classList.toggle('is-off', !enabled);
       setText(timeLabel, `${triggered ? '✓ ' : ''}${formatSimClock(timeSec)}`);
     }
-    setText(ui.opsEnvLabel, `${clock} · ${WEATHER[weather]}`);
+    setText(ui.opsEnvLabel, WEATHER[weather]);
     const timeKey = Math.round(simSecToEnvKey(simSec));
     for (const button of nodes(ui.opsEnvPopover, '[data-time]')) pressed(button, Number(button.dataset.time) === timeKey);
     for (const button of nodes(ui.opsEnvPopover, '[data-weather]')) pressed(button, button.dataset.weather === weather);
@@ -195,7 +200,7 @@ export function createOpsController({ engineClient, hooks }) {
     const checkins = Object.values(snapshot.liveStock).reduce((total, store) => total + store.divertedInConfirmed, 0);
     setText(ui.opsHeroValue, pct(rates[strategyId]));
     setText(ui.opsHeroSub, checkins ? `25 分钟内入座率 · 模拟分流核销 +${checkins} 组` : '25 分钟内入座率');
-    setText(ui.opsHeroDelta, `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}pp`);
+    setText(ui.opsHeroDelta, `较人工 ${delta >= 0 ? '+' : '−'}${Math.abs(delta).toFixed(1)} 个点`);
     for (const id of STRATEGY_IDS) {
       const suffix = id[0].toUpperCase() + id.slice(1);
       ui[`opsBar${suffix}`].style.width = pct(rates[id]);
@@ -823,6 +828,7 @@ export function createOpsController({ engineClient, hooks }) {
     });
     listen(document, 'keydown', (event) => {
       if (event.key !== 'Escape') return;
+      if (document.body.classList.contains('ops-clean')) toggleClean(false);
       ui.opsSearchResults.hidden = true;
       toggleEnv(false);
     });

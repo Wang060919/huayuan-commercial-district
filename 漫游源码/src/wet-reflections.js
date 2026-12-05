@@ -28,9 +28,16 @@ function makeRainTexture(T) {
 function surfaceState(T, scene) {
   if (!states.has(scene)) states.set(scene,{
     image:{value:null}, matrix:{value:new T.Matrix4()}, pixel:{value:new T.Vector2(1/640,1/360)},
-    amount:{value:0}, wet:{value:1}, rain:{value:0}, time:{value:0}, weather:{value:makeRainTexture(T)}
+    amount:{value:0}, wet:{value:1}, rain:{value:0}, time:{value:0}, weather:{value:makeRainTexture(T)},
+    // Shared with weather.js: top-down roof height map, so sheltered floor stays dry.
+    coverMap:{value:null}, coverRect:{value:new T.Vector4()}, coverDepth:{value:new T.Vector3()}
   });
   return states.get(scene);
+}
+
+export function rainCoverUniforms(T, scene) {
+  const {coverMap, coverRect, coverDepth} = surfaceState(T, scene);
+  return {coverMap, coverRect, coverDepth};
 }
 
 export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
@@ -42,11 +49,26 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
     shader.uniforms.surfaceWet=u.wet;shader.uniforms.surfaceRain=u.rain;shader.uniforms.rippleTime=u.time;
     shader.uniforms.pavementMirror=u.image;shader.uniforms.pavementMatrix=u.matrix;
     shader.uniforms.pavementPixel=u.pixel;shader.uniforms.pavementMix=u.amount;shader.uniforms.pavementWeather=u.weather;
+    shader.uniforms.paveCoverMap=u.coverMap;shader.uniforms.paveCoverRect=u.coverRect;shader.uniforms.paveCoverDepth=u.coverDepth;
     shader.vertexShader='varying vec3 vPaveWorld;varying vec3 vPaveN;\n'+shader.vertexShader.replace(
       '#include <worldpos_vertex>', '#include <worldpos_vertex>\nvPaveWorld=(modelMatrix*vec4(transformed,1.)).xyz;vPaveN=normalize(mat3(modelMatrix)*objectNormal);');
     shader.fragmentShader=`varying vec3 vPaveWorld;varying vec3 vPaveN;
       uniform sampler2D pavementWeather;uniform sampler2D pavementMirror;uniform mat4 pavementMatrix;uniform vec2 pavementPixel;uniform float pavementMix;
       uniform float surfaceWet,surfaceRain,rippleTime,uWetAsphalt,uWetForecourt;
+      uniform sampler2D paveCoverMap;uniform vec4 paveCoverRect;uniform vec3 paveCoverDepth;
+      float paveShelter(vec3 w){
+        if(paveCoverDepth.z<.5) return 0.;
+        vec2 cuv=vec2((w.x-paveCoverRect.x)*paveCoverRect.z,(paveCoverRect.y-w.z)*paveCoverRect.w);
+        if(cuv.x<=0.||cuv.y<=0.||cuv.x>=1.||cuv.y>=1.) return 0.;
+        vec2 texel=.5/vec2(textureSize(paveCoverMap,0));
+        float s=0.;
+        for(int i=0;i<4;i++){
+          vec2 o=vec2(i==1||i==3?texel.x:-texel.x,i>1?texel.y:-texel.y);
+          float roof=paveCoverDepth.x-texture2D(paveCoverMap,cuv+o).r*paveCoverDepth.y;
+          s+=smoothstep(1.4,2.6,roof-w.y);
+        }
+        return s*.25;
+      }
       vec2 dropSlope(vec2 p){
         vec2 cell=floor(p), local=fract(p)-.5;
         vec3 hash=fract(vec3(cell.xyx)*vec3(.1031,.11369,.13787));
@@ -84,6 +106,8 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
         float wet=clamp(smoothstep(.22,.78,rainField)*.92+asphalt*tyre*.29,.07,1.)*planeMask;
         if(uWetForecourt>.5) wet=max(wet,.76+.19*rainField);
         wet=mix(wet,planeMask,surfaceRain)*surfaceWet;
+        float shelter=paveShelter(vPaveWorld);
+        wet*=1.-.94*shelter;
         diffuseColor.rgb*=mix(1.,mix(.87,.47,wet),asphalt*planeMask*surfaceWet);
         diffuseColor.rgb*=mix(1.,.83,(1.-asphalt)*wet);
       `).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
@@ -99,12 +123,12 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
         localRoughness=mix(mix(granite,.082,pool),localRoughness,asphalt);
         if(uWetForecourt>.5) localRoughness=mix(.083,.145,rainField);
         localRoughness=mix(localRoughness,.10+.045*rainField,surfaceRain);
-        roughnessFactor=mix(roughnessFactor,localRoughness,planeMask*surfaceWet);
+        roughnessFactor=mix(roughnessFactor,localRoughness,planeMask*surfaceWet*(1.-shelter));
       `).replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
         vec2 ring=vec2(0.);
         if(surfaceRain>0. && planeMask>.01){
           float resolve=1.-smoothstep(.026,.14,length(fwidth(floorP)));
-          if(resolve>0.) ring=dropSlope(floorP*2.85)*(.049*surfaceRain*resolve*planeMask);
+          if(resolve>0.) ring=dropSlope(floorP*2.85)*(.049*surfaceRain*resolve*planeMask*(1.-shelter));
           normal=normalize(normal+mat3(viewMatrix)*vec3(ring.x,0.,ring.y));
         }
       `).replace('#include <clearcoat_normal_fragment_maps>',`#include <clearcoat_normal_fragment_maps>
@@ -146,7 +170,7 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
         }
         #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey=()=>previousKey+'|wet-planar-v5';
+  m.customProgramCacheKey=()=>previousKey+'|wet-planar-v6';
   m.userData.pavementReceiver=true;
 }
 

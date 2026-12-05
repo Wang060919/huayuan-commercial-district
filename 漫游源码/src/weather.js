@@ -2,10 +2,10 @@ import * as T from 'three';
 
 // Only the seeds are uploaded. Wind, fall and camera-relative wrapping run on the GPU.
 const COVER_LAYER = 29;
-export function createWeather(scene, washers) {
+export function createWeather(scene, washers, cover) {
   const rain = {value:0}, night = {value:1}, clock = {value:0};
   // Top-down roof height map: drops below a roof/arcade/canopy are hidden (filled by setCoverage).
-  const coverMap = {value:null}, coverRect = {value:new T.Vector4()}, coverDepth = {value:new T.Vector3()};
+  const {coverMap, coverRect, coverDepth} = cover ?? {coverMap:{value:null}, coverRect:{value:new T.Vector4()}, coverDepth:{value:new T.Vector3()}};
   const streak = new T.ShaderMaterial({
     transparent:true, depthWrite:false, side:T.DoubleSide, forceSinglePass:true, toneMapped:false,
     uniforms:{rain,night,clock,coverMap,coverRect,coverDepth},

@@ -98,7 +98,7 @@ function surfaceMaterial(uniforms) {
         float feather = clamp(frequency * 0.5, 0.015, 0.31);
         float dotRadius = length(fract(cell) - 0.5);
         float dotMask = 1.0 - smoothstep(max(0.0, radius - feather), radius + feather, dotRadius);
-        return mix(dotMask, radius * radius * 3.14159, smoothstep(0.42, 1.28, frequency));
+        return mix(dotMask, radius * radius * 3.14159, smoothstep(0.2, 0.6, frequency));
       }
 
       float vein(float d, float width) {
@@ -165,7 +165,7 @@ function surfaceMaterial(uniforms) {
         float dots = lattice(grid, tower ? 0.195 : 0.16);
         float trace = lattice(grid * 0.47 + vec2(0.23, 0.41), 0.12);
         float floorRing = 1.0 - smoothstep(0.045, 0.16 + min(0.22, fwidth(world.y)), abs(mod(world.y + 1.8, 3.6) - 1.8));
-        floorRing *= (1.0 - smoothstep(0.6, 3.6, fwidth(world.y))) * (1.0 - axis.y);
+        floorRing *= (1.0 - smoothstep(0.25, 1.1, fwidth(world.y))) * (1.0 - axis.y);
         float contour = smoothstep(0.075, 0.65, length(fwidth(n))) * (0.38 + 0.62 * rim);
         vec3 base = mix(${palette.ink}, mix(${palette.navy}, ${palette.slate}, up),
           clamp(0.33 + 0.24 * axis.y + 0.24 * vCloudLuma + 0.23 * up, 0.0, 1.0));

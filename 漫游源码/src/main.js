@@ -10,7 +10,7 @@ import { addSouthFinishes } from './south-finishes.js';
 import { addLandmarkFinishes } from './landmarks.js';
 import { addRoads } from './roads.js';
 import { captureEntrance } from './plaza-probe.js';
-import { createWetReflections } from './wet-reflections.js';
+import { createWetReflections, rainCoverUniforms } from './wet-reflections.js';
 import { addBlocks } from './blocks.js';
 import { addPlants } from './plants.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -532,12 +532,15 @@ async function main() {
   });
   atmosphere.setEntrance(captureEntrance(THREE, renderer, scene));
   const wet = createWetReflections(THREE, scene, renderer, filmMode);
-  const weather=createWeather(scene,washers);
+  const weather=createWeather(scene,washers,rainCoverUniforms(THREE,scene));
+  const rainCover=[];
   {
-    const rainCover=[];
     scene.traverse((o)=>{
       if(!o.isMesh || !o.visible || o.userData.detailTier!=='macro') return;
-      if([o.material].flat().every((m)=>m.blending===THREE.AdditiveBlending)) return;
+      const ms=[o.material].flat();
+      if(ms.every((m)=>m.blending===THREE.AdditiveBlending)) return;
+      // Tree canopies would leave blotchy dry patches; only built roofs, arcades and canopies shelter.
+      if(ms.every((m)=>/树|叶|tree|leaf|foliage|灌木|plant/i.test(m.name||''))) return;
       rainCover.push(o);
     });
     weather.setCoverage(renderer,rainCover);
@@ -609,6 +612,12 @@ async function main() {
       ao,
       bloom,
       weather,
+      // Debug: first sheltering surface above a world point, and the camera pose.
+      probeShelter(x, y, z) {
+        const hit = new THREE.Raycaster(new THREE.Vector3(x, y, z), new THREE.Vector3(0, 1, 0)).intersectObjects(rainCover, false)[0];
+        return hit ? { y: +hit.point.y.toFixed(2), name: hit.object.name || hit.object.material?.name } : null;
+      },
+      get cameraPose() { return camera.position.toArray().map(v => +v.toFixed(2)); },
     };
   }
   const pins = [
