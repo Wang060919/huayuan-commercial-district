@@ -533,6 +533,15 @@ async function main() {
   atmosphere.setEntrance(captureEntrance(THREE, renderer, scene));
   const wet = createWetReflections(THREE, scene, renderer, filmMode);
   const weather=createWeather(scene,washers);
+  {
+    const rainCover=[];
+    scene.traverse((o)=>{
+      if(!o.isMesh || !o.visible || o.userData.detailTier!=='macro') return;
+      if([o.material].flat().every((m)=>m.blending===THREE.AdditiveBlending)) return;
+      rainCover.push(o);
+    });
+    weather.setCoverage(renderer,rainCover);
+  }
   const timeControl=transition([2]), weatherControl=transition(weatherPresets.wet);
   const fogColors=[0xa3bfd5,0xb68e8a,0x364665,0x1d2942].map(hex=>new THREE.Color(hex));
   const sunRange=lightDirection.length();
@@ -599,6 +608,7 @@ async function main() {
       get environment() { return {time:lastTimeKey,night:atmosphere.night.value,wet:wetness,rain:drizzle,density:scene.fog.density,mirror:wet.mix,captures:wet.captures,drops:weather.count,programs:renderer.info.programs.length}; },
       ao,
       bloom,
+      weather,
     };
   }
   const pins = [

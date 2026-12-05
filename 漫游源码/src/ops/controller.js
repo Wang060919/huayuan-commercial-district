@@ -577,7 +577,7 @@ export function createOpsController({ engineClient, hooks }) {
     setText(ui.opsCCheckinBtn, seated ? '已模拟核销' : '模拟到店核销入座');
     if (seated) {
       setText(ui.opsCLockTimer, party.onTime ? '已核销 · 按时' : '已核销 · 超时');
-      ui.opsCWalkProgress.style.width = '100%';
+      setWalk(1);
     }
   }
 
@@ -616,7 +616,7 @@ export function createOpsController({ engineClient, hooks }) {
     journeyNote = transit ? '已从在途位置重规划' : '';
     if (transit && !hooks.setGuidePaused) guideBaseMeters = transit.walkedMeters;
     ui.opsCJourneyBox.hidden = false;
-    ui.opsCWalkProgress.style.width = '0%';
+    setWalk(0);
     setText(ui.opsCStatusSub, transit ? '已确认在途方案' : '已锁桌并释放原号');
     renderQuotes();
     renderReroute();
@@ -752,13 +752,19 @@ export function createOpsController({ engineClient, hooks }) {
     ui.opsCForm.hidden = false;
     ui.opsCJourneyBox.hidden = true;
     ui.opsCPreorderNote.hidden = true;
-    ui.opsCWalkProgress.style.width = '0%';
+    setWalk(0);
     setText(ui.opsCStatusSub, '模拟取号 → 报价锁桌 → 3D 街面跟拍 → 核销');
     renderQuotes();
     renderReroute();
     hooks.stopGuide();
     hooks.setHighlightedRoute(null);
     updateStock(stock);
+  }
+
+  function setWalk(rate) {
+    const width = `${Math.round(Math.min(1, Math.max(0, rate)) * 100)}%`;
+    if (ui.opsCWalkProgress.style.width !== width) ui.opsCWalkProgress.style.width = width;
+    setText(ui.opsCWalkPct, width);
   }
 
   function renderJourneyTimer(dt) {
@@ -770,10 +776,10 @@ export function createOpsController({ engineClient, hooks }) {
     lockSec = Math.min(lockSec, remaining);
     const seconds = Math.ceil(lockSec);
     const timer = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-    setText(ui.opsCLockTimer, seconds ? timer : '锁桌已到期');
+    setText(ui.opsCLockTimer, seconds ? `锁桌剩 ${timer}` : '锁桌已到期');
     const guide = hooks.getGuideState();
     if (party.status === 'walking') {
-      ui.opsCWalkProgress.style.width = pct(offer.route.lengthM ? guide.progress : 1);
+      setWalk(offer.route.lengthM ? guide.progress : 1);
     }
     if (justExpired) {
       hooks.stopGuide();
@@ -973,7 +979,7 @@ export function createOpsController({ engineClient, hooks }) {
       opsCounterfactualBtn opsCounterfactualOut opsSubTabs opsDrawerBody opsTabStores opsTabCopilot
       opsTabLedger opsCOriginSelect opsCSizeSelect opsCOutdoorSelect opsCAccessibleCheck opsCTicketBtn
       opsCForm opsCQuotesBox opsCQuotesList opsCPartyBadge opsCExclusionsNote opsCStatusSub opsCJourneyBox
-      opsCJourneyStore opsCLockTimer opsCJourneyMeta opsCWalkProgress opsCRerouteBtn opsCRerouteConfirm
+      opsCJourneyStore opsCLockTimer opsCJourneyMeta opsCWalkProgress opsCWalkPct opsCRerouteBtn opsCRerouteConfirm
       opsCPreorderBtn opsCPreorderNote opsCCheckinBtn opsCResetBtn opsTimeline opsSimPlayBtn
       opsSimPlayIcon opsTimeSlider opsTimePill opsSpeedBtn`.split(/\s+/);
     ui = Object.fromEntries(ids.map((id) => [id, must(id)]));

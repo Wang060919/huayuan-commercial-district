@@ -218,9 +218,10 @@
       </div>
 
       <div class="ops-step-box" id="opsCJourneyBox" hidden>
-        <div class="ops-kv-row"><strong id="opsCJourneyStore"></strong><span class="ops-badge is-ok tnum" id="opsCLockTimer">22:00</span></div>
+        <div class="ops-kv-row"><strong id="opsCJourneyStore"></strong><span class="ops-badge is-ok tnum" id="opsCLockTimer" title="锁桌保留倒计时（分:秒），到期自动释放">锁桌剩 22:00</span></div>
         <div class="ops-note tnum" id="opsCJourneyMeta"></div>
-        <div class="ops-bar-track"><div class="ops-bar-fill" id="opsCWalkProgress" style="width:0%;background:var(--ops-blue)"></div></div>
+        <div class="ops-kv-row ops-note tnum"><span>步行进度</span><span id="opsCWalkPct">0%</span></div>
+        <div class="ops-bar-track" title="沿推荐路线的步行进度"><div class="ops-bar-fill" id="opsCWalkProgress" style="width:0%;background:var(--ops-blue)"></div></div>
         <div class="ops-btn-row">
           <button type="button" class="ops-mini-btn" id="opsCRerouteBtn">触发在途封控重算</button>
           <button type="button" class="ops-mini-btn" id="opsCPreorderBtn">模拟预点单</button>
@@ -250,10 +251,10 @@
   <div class="ops-slider-wrap">
     <div class="ops-time-pill tnum" id="opsTimePill">18:35</div>
     <input id="opsTimeSlider" type="range" min="57600" max="82800" step="60" value="66900" aria-label="仿真时刻">
-    <button type="button" class="ops-tick-btn" style="left: 36.90%" data-jump-sec="66900" title="跳至 18:35 突发细雨"></button>
-    <button type="button" class="ops-tick-btn" style="left: 40.48%" data-jump-sec="67800" title="跳至 18:50 关虎屯 J/H 封控"></button>
-    <button type="button" class="ops-tick-btn" style="left: 47.62%" data-jump-sec="69600" title="跳至 19:20 东风路地铁脉冲"></button>
-    <button type="button" class="ops-tick-btn" style="left: 75.00%" data-jump-sec="76500" title="跳至 21:15 双 Mall 闭店接力"></button>
+    <button type="button" class="ops-tick-btn is-label-end" style="left: 36.90%" data-label="细雨" data-jump-sec="66900" title="跳至 18:35 突发细雨"></button>
+    <button type="button" class="ops-tick-btn is-label-start" style="left: 40.48%" data-label="封控" data-jump-sec="67800" title="跳至 18:50 关虎屯 J/H 封控"></button>
+    <button type="button" class="ops-tick-btn is-label-start" style="left: 47.62%" data-label="脉冲" data-jump-sec="69600" title="跳至 19:20 东风路地铁脉冲"></button>
+    <button type="button" class="ops-tick-btn" style="left: 75.00%" data-label="闭店" data-jump-sec="76500" title="跳至 21:15 双 Mall 闭店接力"></button>
   </div>
   <span class="ops-time-end tnum">23:00</span>
   <button type="button" class="ops-speed-btn tnum" id="opsSpeedBtn" title="切换仿真倍速">1× ▾</button>

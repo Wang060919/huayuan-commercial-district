@@ -963,6 +963,24 @@ body.ops-clean .ops-labels { display: none !important; }
   transition: transform 140ms ease, background-color 140ms ease;
 }
 .ops-tick-btn.is-passed::before { background: #669df6; }
+.ops-tick-btn::after {
+  position: absolute;
+  top: 25px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--ops-ink-3);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+  content: attr(data-label);
+}
+.ops-tick-btn.is-label-end::after { left: auto; right: 50%; transform: none; padding-right: 2px; }
+.ops-tick-btn.is-label-start::after { transform: none; padding-left: 2px; }
+.ops-tick-btn.is-passed::after { color: var(--ops-blue); }
+.ops-tick-btn:hover::after, .ops-tick-btn:focus-visible::after { color: var(--ops-blue); font-weight: 600; }
+@media (max-width: 900px) { .ops-tick-btn::after { display: none; } }
 .ops-tick-btn:hover::before, .ops-tick-btn:focus-visible::before {
   transform: translate(-50%, calc(-50% - 2px)) scaleX(1.6);
   background: var(--ops-blue);

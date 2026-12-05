@@ -1,13 +1,17 @@
 import * as T from 'three';
 
 // Only the seeds are uploaded. Wind, fall and camera-relative wrapping run on the GPU.
+const COVER_LAYER = 29;
 export function createWeather(scene, washers) {
   const rain = {value:0}, night = {value:1}, clock = {value:0};
+  // Top-down roof height map: drops below a roof/arcade/canopy are hidden (filled by setCoverage).
+  const coverMap = {value:null}, coverRect = {value:new T.Vector4()}, coverDepth = {value:new T.Vector3()};
   const streak = new T.ShaderMaterial({
     transparent:true, depthWrite:false, side:T.DoubleSide, forceSinglePass:true, toneMapped:false,
-    uniforms:{rain,night,clock},
+    uniforms:{rain,night,clock,coverMap,coverRect,coverDepth},
     vertexShader:`
       uniform float night,clock;
+      uniform sampler2D coverMap; uniform vec4 coverRect; uniform vec3 coverDepth;
       varying float alpha; varying vec3 tint; varying vec2 streakUV;
       void main(){
         vec3 seed=instanceMatrix[3].xyz;
@@ -23,6 +27,13 @@ export function createWeather(scene, washers) {
         gl_Position=projectionMatrix*eye;
         vec3 edge=abs(offset)/(box*.5);
         alpha=(1.-smoothstep(.80,1.,max(edge.x,max(edge.y,edge.z))))*smoothstep(.2,2.,-eye.z)*smoothstep(.55,1.65,world.y);
+        if(coverDepth.z>.5){
+          vec2 cuv=vec2((world.x-coverRect.x)*coverRect.z,(coverRect.y-world.z)*coverRect.w);
+          if(cuv.x>0.&&cuv.y>0.&&cuv.x<1.&&cuv.y<1.){
+            float roof=coverDepth.x-texture2D(coverMap,cuv).r*coverDepth.y;
+            alpha*=smoothstep(roof-.55,roof-.15,world.y);
+          }
+        }
         float centre=250.8+max(0.,world.z-274.)*.014+max(0.,world.z-453.)*.071-max(0.,world.z-831.)*.058;
         float street=exp(-abs(abs(world.x-centre)-7.)*.067)*exp(-abs(world.y-10.)*.075);
         vec2 north=(world.xz-vec2(219.,-674.))/vec2(23.,66.);
@@ -65,11 +76,43 @@ export function createWeather(scene, washers) {
     mist.computeBoundingSphere();scene.add(mist);
   }
   return {
+    // Render static occluders once from above into a depth texture (orthographic => linear depth).
+    setCoverage(renderer, occluders, texel = .6) {
+      if(!occluders.length) return;
+      const box=new T.Box3();
+      for(const o of occluders) box.expandByObject(o);
+      if(box.isEmpty()) return;
+      const size=box.getSize(new T.Vector3()), centre=box.getCenter(new T.Vector3());
+      const limit=Math.min(4096,renderer.capabilities.maxTextureSize);
+      const w=Math.max(16,Math.min(limit,Math.ceil(size.x/texel))), h=Math.max(16,Math.min(limit,Math.ceil(size.z/texel)));
+      const depthTexture=new T.DepthTexture(w,h,T.FloatType);
+      const target=new T.WebGLRenderTarget(w,h,{depthBuffer:true,depthTexture,generateMipmaps:false});
+      const near=1, far=size.y+12;
+      const camera=new T.OrthographicCamera(-size.x/2,size.x/2,size.z/2,-size.z/2,near,far);
+      camera.position.set(centre.x,box.max.y+near+5,centre.z);
+      camera.up.set(0,0,-1); camera.lookAt(centre.x,box.min.y,centre.z);
+      camera.updateMatrixWorld(); camera.layers.set(COVER_LAYER);
+      for(const o of occluders) o.layers.enable(COVER_LAYER);
+      const depthMaterial=new T.MeshBasicMaterial({colorWrite:false,side:T.DoubleSide});
+      const prevTarget=renderer.getRenderTarget(), prevOverride=scene.overrideMaterial, prevBackground=scene.background;
+      scene.overrideMaterial=depthMaterial; scene.background=null;
+      renderer.setRenderTarget(target); renderer.clear(true,true,false);
+      renderer.render(scene,camera);
+      renderer.setRenderTarget(prevTarget);
+      scene.overrideMaterial=prevOverride; scene.background=prevBackground;
+      for(const o of occluders) o.layers.disable(COVER_LAYER);
+      depthMaterial.dispose();
+      coverMap.value=depthTexture;
+      coverRect.value.set(box.min.x,box.max.z,1/size.x,1/size.z);
+      coverDepth.value.set(camera.position.y-near,far-near,1);
+    },
     update(seconds,amount,nightFactor,priming=false) {
       clock.value=seconds; rain.value=amount; night.value=nightFactor;
       drops.visible=priming || amount>0;
       if(mist) mist.visible=priming || (amount>0 && nightFactor>0);
     },
     get count(){return drops.visible ? drops.count : 0;},
+    get coverage(){return coverMap.value ? {width:coverMap.value.image.width,height:coverMap.value.image.height,enabled:coverDepth.value.z>.5,rect:coverRect.value.toArray(),depth:coverDepth.value.toArray()} : null;},
+    set coverageEnabled(flag){if(coverMap.value) coverDepth.value.z=flag?1:0;},
   };
 }
