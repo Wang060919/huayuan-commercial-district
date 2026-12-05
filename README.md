@@ -2,11 +2,33 @@
 
 覆盖郑州市金水区花园路核心商圈（正弘城、交通银行河南省分行钟楼、新田 360 广场国贸店及周边 1.91 × 0.75 km 街区与远景天际线）的纯离线 WebGL 三维实景漫游系统。
 
+## 目录结构
+
+```text
+花园路商圈/
+├── 新版-Colab升级优化版/             # 【当前主推】Colab 升级与性能优化版交付目录
+│   ├── 商圈漫游-Colab升级版.html      # 36.58 MiB 单文件离线漫游网页（Git 追踪）
+│   ├── 花园路商圈·Colab升级版-web.glb # 29.39 MiB WebP + Draco 压缩场景（Git 追踪）
+│   ├── 效果预览/                      # 新版 4K 渲染对比图与细节图
+│   ├── 花园路商圈·Colab升级版.glb     # 原始未压缩 GLB（143.16 MiB，托管于 Release）
+│   └── 花园路商圈·Colab升级版.blend   # 升级版 Blender 工程（72.96 MiB，托管于 Release）
+├── 旧版-建筑展示版/                  # 初始建筑展示版归档目录
+│   ├── 效果预览/                      # 旧版 4K 效果图与细节对照图（Git 追踪）
+│   ├── 商圈漫游.html                  # 旧版单文件漫游网页（52.78 MiB，托管于 Release）
+│   ├── 花园路商圈·建筑展示版.glb       # 旧版 GLB（106.60 MiB，托管于 Release）
+│   ├── 花园路商圈·建筑展示版.blend     # 旧版 Blender 工程（48.06 MiB，托管于 Release）
+│   └── 花园路商圈·建筑巡游.mp4         # 1080p 巡游成片视频（132.58 MiB，托管于 Release）
+├── 漫游源码/                         # Three.js 运行时源码、GLB 压缩、打包与导出脚本
+└── Colab云端升级/                    # Colab 云端光照烘焙 Notebook、脚本与贴图资产
+```
+
 ## 离线打开方式
 
-直接用现代桌面浏览器（Chrome / Edge，需开启 WebGL 2 硬件加速）双击或通过 `file://` 打开根目录下的：
+直接用现代桌面浏览器（Chrome / Edge，需开启 WebGL 2 硬件加速）双击或通过 `file://` 打开：
 
-- [商圈漫游-Colab升级版.html](商圈漫游-Colab升级版.html)（**36.58 MiB**，单文件内嵌全部源码、Draco 解码器、车辆模型与 gzip 压缩 WebP/Draco 场景 GLB，零外部网络请求）
+- [新版-Colab升级优化版/商圈漫游-Colab升级版.html](新版-Colab升级优化版/商圈漫游-Colab升级版.html)（**36.58 MiB**，单文件内嵌全部源码、Draco 解码器、车辆模型与 gzip 压缩 WebP/Draco 场景 GLB，零外部网络请求）
+
+效果预览图分别归档于 [新版-Colab升级优化版/效果预览/](新版-Colab升级优化版/效果预览/) 与 [旧版-建筑展示版/效果预览/](旧版-建筑展示版/效果预览/)。
 
 操作说明：
 - **左键拖动**：场景平移；**右键 / Shift + 左键拖动**：原地转向；**滚轮**：沿光标方向缩放；**Alt + 左键**：绕点击构件旋转
@@ -18,7 +40,7 @@
 ## 主要性能优化措施
 
 1. **Web 资产管线重构（[漫游源码/scripts/optimize-glb.mjs](漫游源码/scripts/optimize-glb.mjs)、[build.mjs](漫游源码/build.mjs)、[src/page.html](漫游源码/src/page.html)）**
-   - 剔除尾部未使用的多余 `TEXCOORD` 属性，执行 `dedup` 与 `prune`，按贴图用途将 48 张纹理转码为 `EXT_texture_webp`（法线/ORM/遮罩采用无损或高质量压缩），并应用 Draco Edgebreaker 网格压缩，产出 [花园路商圈·Colab升级版-web.glb](花园路商圈·Colab升级版-web.glb)（**143.16 MiB → 29.39 MiB**）。
+   - 剔除尾部未使用的多余 `TEXCOORD` 属性，执行 `dedup` 与 `prune`，按贴图用途将 48 张纹理转码为 `EXT_texture_webp`（法线/ORM/遮罩采用无损或高质量压缩），并应用 Draco Edgebreaker 网格压缩，产出 [新版-Colab升级优化版/花园路商圈·Colab升级版-web.glb](新版-Colab升级优化版/花园路商圈·Colab升级版-web.glb)（**143.16 MiB → 29.39 MiB**）。
    - `build.mjs` 自动启用 gzip 压缩并在 `main.js` 中通过流式 `DecompressionStream('gzip')` + `Uint8Array.fromBase64` 与并行 Draco Worker 解码还原，单文件 HTML 体积由 **84.87 MiB 降至 36.58 MiB（-56.9%）**。
 
 2. **着色器统一与零运行时卡顿（[atmosphere.js](漫游源码/src/atmosphere.js)、[blocks.js](漫游源码/src/blocks.js)、[bank-lighting.js](漫游源码/src/bank-lighting.js)、[landmarks.js](漫游源码/src/landmarks.js)、[wet-reflections.js](漫游源码/src/wet-reflections.js)、[plaza-probe.js](漫游源码/src/plaza-probe.js)）**
@@ -63,8 +85,10 @@
 ```bash
 cd 漫游源码
 npm ci
-npm run optimize-glb   # 基于原版 GLB 生成 ../花园路商圈·Colab升级版-web.glb
-npm run build:colab    # 打包生成 ../商圈漫游-Colab升级版.html
+npm run build          # 默认打包新版 ../新版-Colab升级优化版/商圈漫游-Colab升级版.html
+npm run optimize-glb   # 基于原版 Colab GLB 生成 ../新版-Colab升级优化版/花园路商圈·Colab升级版-web.glb
+npm run build:colab    # 压缩 Web GLB 并重新生成新版 HTML
+npm run build:legacy   # 重新构建旧版 ../旧版-建筑展示版/商圈漫游.html
 ```
 
 ---

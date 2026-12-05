@@ -3,10 +3,11 @@ const {chromium}=require('playwright');
 const {spawn}=require('node:child_process');
 const {pathToFileURL}=require('node:url');
 const path=require('node:path');
+const { existsSync } = require('node:fs');
 const fs=require('node:fs/promises');
 
 async function record(){
-  const folder=path.resolve(process.argv[2] || path.join(__dirname,'../..'));
+  const folder=path.resolve(process.argv[2] || path.join(__dirname,'../../新版-Colab升级优化版'));
   const output=path.join(folder,'花园路商圈·建筑巡游.mp4');
   const ambient=process.argv[3];
   const temporary=path.join(folder,'.巡游-'+process.pid+'.mp4');
@@ -19,7 +20,10 @@ async function record(){
     page.on('pageerror',e=>errors.push(e.message));
     page.on('console',m=>{if(m.type()==='error') errors.push(m.text());});
     await page.route(/^https?:/,route=>{errors.push('Unexpected dependency: '+route.request().url());return route.abort();});
-    await page.goto(pathToFileURL(path.join(folder,'商圈漫游.html')).href+'?film=1');
+    const htmlFile = existsSync(path.join(folder, '商圈漫游-Colab升级版.html'))
+      ? '商圈漫游-Colab升级版.html'
+      : '商圈漫游.html';
+    await page.goto(pathToFileURL(path.join(folder, htmlFile)).href+'?film=1');
     await page.waitForFunction(()=>window.modelReady,null,{timeout:180000});
     const duration=await page.evaluate(()=>window.filmDuration);
     const frames=Math.round(duration*60);

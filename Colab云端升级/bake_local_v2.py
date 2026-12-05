@@ -12,7 +12,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK_DIR = Path(__file__).resolve().parent
-SRC_BLEND = ROOT / "花园路商圈·建筑展示版.blend"
+SRC_BLEND = ROOT / "旧版-建筑展示版" / "花园路商圈·建筑展示版.blend"
 BAKE_READY_BLEND = WORK_DIR / "landmarks_bake_ready.blend"
 V2_BAKED_DIR = WORK_DIR / "v2_baked"
 

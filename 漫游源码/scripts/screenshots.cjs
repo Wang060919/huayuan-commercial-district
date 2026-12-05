@@ -2,10 +2,11 @@
 const { chromium } = require('playwright');
 const { pathToFileURL } = require('node:url');
 const path = require('node:path');
+const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
 
-const folder = path.resolve(process.argv[2] || path.join(__dirname, '../..'));
-const output = path.resolve(process.argv[3] || folder);
+const folder = path.resolve(process.argv[2] || path.join(__dirname, '../../新版-Colab升级优化版'));
+const output = path.resolve(process.argv[3] || path.join(folder, '效果预览'));
 const width = Number(process.argv[4] || 3840);
 const shots = [
   ['north', '正弘城建筑近景', 7.33],
@@ -86,7 +87,10 @@ async function capture() {
       errors.push(request.request().url());
       return request.abort();
     });
-    await page.goto(pathToFileURL(path.join(folder,'商圈漫游.html')).href+'?film=1');
+    const htmlFile = existsSync(path.join(folder, '商圈漫游-Colab升级版.html'))
+      ? '商圈漫游-Colab升级版.html'
+      : '商圈漫游.html';
+    await page.goto(pathToFileURL(path.join(folder, htmlFile)).href + '?film=1');
     await page.waitForFunction(() => window.modelReady, null, { timeout: 150000 });
     await page.addStyleTag({content:'header,.lower,.hint,.pins,.veil,.line{display:none!important}'});
     for (const [key, name, time] of shots) {

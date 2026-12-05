@@ -6,8 +6,8 @@ import { build } from 'esbuild';
 import { gzipSync } from 'node:zlib';
 
 const root = dirname(fileURLToPath(import.meta.url));
-const model = process.argv[2] ? resolve(process.argv[2]) : resolve(root, '..', '花园路商圈·建筑展示版.glb');
-const output = process.argv[3] ? resolve(process.argv[3]) : resolve(root, '..', '商圈漫游.html');
+const model = process.argv[2] ? resolve(process.argv[2]) : resolve(root, '..', '新版-Colab升级优化版', '花园路商圈·Colab升级版-web.glb');
+const output = process.argv[3] ? resolve(process.argv[3]) : resolve(root, '..', '新版-Colab升级优化版', '商圈漫游-Colab升级版.html');
 if (process.argv.length > 4 || !output.toLowerCase().endsWith('.html') || output === model) {
   throw new Error('用法：node build.mjs [展示版.glb] [新文件.html]');
 }

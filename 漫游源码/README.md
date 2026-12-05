@@ -1,6 +1,6 @@
 # TwinFlow 智巡 · 花园路商圈
 
-双击上一级目录的 **商圈漫游.html**，即可在支持 WebGL 2 的浏览器中离线查看场景。模型、纹理、车辆和解码程序都内嵌在页面里。Blender 工程保留了可编辑的建筑几何，GLB 用于在其他三维软件中打开或重新构建网页。
+双击 [新版-Colab升级优化版/商圈漫游-Colab升级版.html](../新版-Colab升级优化版/商圈漫游-Colab升级版.html)（或旧版 [旧版-建筑展示版/商圈漫游.html](../旧版-建筑展示版/商圈漫游.html)），即可在支持 WebGL 2 的浏览器中离线查看场景。模型、纹理、车辆和解码程序都内嵌在页面里。Blender 工程保留了可编辑的建筑几何，GLB 用于在其他三维软件中打开或重新构建网页。
 
 ## 蓝调时刻的渲染架构
 
@@ -30,9 +30,9 @@
 在本目录调用 Blender 5.3 和 Node.js。生成器读取随附的升级前场景，按米生成构件，保存可编辑工程，并为带法线贴图的图元导出切线。网页使用动态车流，静态车辆保存在 Blender 工程中。修改玻璃参数、倒角宽度或植被生成逻辑后，可用同一输入重新生成。
 
 ```sh
-blender -b "blender/构造升级前场景.blend" --python-exit-code 1 -P blender/export_scene.py -- ..
+blender -b "blender/构造升级前场景.blend" --python-exit-code 1 -P blender/export_scene.py -- ../旧版-建筑展示版
 npm ci
-npm run build
+npm run build:legacy
 ```
 
 | 调整项目 | 生成模块 |
@@ -51,17 +51,19 @@ npm run build
 
 ## 重新构建网页
 
-需要 Node.js 18 或更新版本和 npm。将本源码文件夹放在 **花园路商圈·建筑展示版.glb** 旁边，在源码文件夹中执行以下命令。
+需要 Node.js 18 或更新版本和 npm（若重新压缩 Web 贴图还需安装 ImageMagick）。在源码文件夹中执行以下命令。
 
 ```sh
 npm ci
-npm run build
+npm run build         # 打包新版 ../新版-Colab升级优化版/商圈漫游-Colab升级版.html
+npm run build:colab   # 先从新版原始 GLB 压缩生成 -web.glb，再打包新版网页
+npm run build:legacy  # 构建旧版 ../旧版-建筑展示版/商圈漫游.html
 ```
 
-首次安装依赖时需要网络或已填充的 npm 缓存。构建脚本从本机读取所有素材，将完整页面写到上一级的 **商圈漫游.html**。同名文件会被替换。要保留现有网页、另存一个版本，可以指定输入与输出。
+首次安装依赖时需要网络或已填充的 npm 缓存。`build.mjs` 默认读取 `../新版-Colab升级优化版/花园路商圈·Colab升级版-web.glb` 并写到 `../新版-Colab升级优化版/商圈漫游-Colab升级版.html`。要保留现有网页、另存一个版本，可以指定输入与输出。
 
 ```sh
-node build.mjs "../花园路商圈·建筑展示版.glb" "../商圈漫游-调整版.html"
+node build.mjs "../旧版-建筑展示版/花园路商圈·建筑展示版.glb" "../旧版-建筑展示版/商圈漫游-调整版.html"
 ```
 
 参数中的相对路径以当前工作目录为起点。默认模型路径和输出路径以上述源码文件夹为基准。改动建筑后，从 Blender 导出使用米制坐标、Y 轴向上的 GLB，保留模型原点、材质、内嵌纹理和对象自定义属性，再运行构建。
@@ -83,7 +85,7 @@ node scripts/screenshots.cjs
 在源码目录执行以下命令。FFmpeg 需支持 H.264 编码，可通过 `FFMPEG_BIN` 指定完整路径。脚本以 1920 × 1080 打开成片模式，在网页上依次渲染 2160 个时刻，以每秒 60 帧输出完整的 36 秒巡游。第二个参数可指定带环境声的媒体文件。本次成片沿用原巡游的“花园路环境声”音轨。
 
 ```sh
-node scripts/record.cjs .. "../花园路商圈·建筑巡游.mp4"
+node scripts/record.cjs ../新版-Colab升级优化版
 ```
 
 ## 文件

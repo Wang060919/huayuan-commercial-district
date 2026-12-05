@@ -11,8 +11,8 @@ import draco3d from 'draco3dgltf';
 
 const execFileAsync = promisify(execFile);
 
-const inputPath = resolve(process.argv[2] || '../花园路商圈·Colab升级版.glb');
-const outputPath = resolve(process.argv[3] || '../花园路商圈·Colab升级版-web.glb');
+const inputPath = resolve(process.argv[2] || '../新版-Colab升级优化版/花园路商圈·Colab升级版.glb');
+const outputPath = resolve(process.argv[3] || '../新版-Colab升级优化版/花园路商圈·Colab升级版-web.glb');
 const magickBin = process.env.MAGICK_BIN || 'magick';
 
 if (inputPath === outputPath) {
