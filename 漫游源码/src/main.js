@@ -14,6 +14,13 @@ import { createWetReflections } from './wet-reflections.js';
 import { addBlocks } from './blocks.js';
 import { addPlants } from './plants.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createOpsController } from './ops/controller.js';
+import { createStreetGuide } from './ops/guide.js';
+import { createOpsOverlay, getMerchantPressure } from './ops/overlay.js';
+import { createPointCloudController } from './ops/pointcloud.js';
+import { ANCHOR_MAP, STORES, simSecToEnvKey } from './ops/scenarios.js';
+import { getEnvAtTime } from './ops/simulation.js';
+import { createOpsEngine } from './ops/worker.js';
 
 const byId = (id) => document.getElementById(id);
 const vec = (values) => new THREE.Vector3(...values);
@@ -33,7 +40,87 @@ function bytes(id) {
   for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
   return out.buffer;
 }
+
+async function createOpsEngineClient(workerCode) {
+  let worker, workerURL;
+  try {
+    workerURL = URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' }));
+    worker = new Worker(workerURL);
+    const pending = new Map();
+    let nextId = 0, failure;
+
+    worker.onmessage = ({ data: { id, ok, result, error } }) => {
+      const request = pending.get(id);
+      if (!request) return;
+      pending.delete(id);
+      if (ok) request.resolve(result);
+      else request.reject(new Error(error));
+    };
+    function fail(event) {
+      event.preventDefault();
+      failure = new Error(event.message || '运营 Worker 通信中断');
+      for (const request of pending.values()) request.reject(failure);
+      pending.clear();
+      worker.terminate();
+    }
+    worker.onerror = worker.onmessageerror = fail;
+
+    function dispatch(action, payload) {
+      return new Promise((resolve, reject) => {
+        if (failure) {
+          reject(failure);
+          return;
+        }
+        const id = ++nextId;
+        worker.postMessage({ id, action, payload });
+        pending.set(id, { resolve, reject });
+      });
+    }
+
+    // Probe the worker before giving it any state-changing requests.
+    await dispatch('LIVE_GET_STOCK');
+    return { dispatch };
+  } catch {
+    worker?.terminate();
+    const engine = createOpsEngine();
+    return { async dispatch(action, payload) { return structuredClone(engine.dispatch(action, payload)); } };
+  } finally {
+    if (workerURL) URL.revokeObjectURL(workerURL);
+  }
+}
+
+function getHeatNodes({ merchants, simSec, events, overrides }) {
+  const nodes = STORES.map(({ id, x, z, isHotHub }) => {
+    const { queueGap, freeTables, capacity } = merchants[id];
+    return {
+      x, z, radius: queueGap ? 55 + Math.min(35, queueGap * 5) : isHotHub ? 68 : 50,
+      pressure: Math.min(1, queueGap / (isHotHub ? 8 : 4)),
+      surplus: queueGap ? 0 : Math.min(1, freeTables / Math.max(1, capacity / 4)),
+    };
+  });
+  const zhenghong = nodes[STORES.findIndex(store => store.id === 'S01')];
+  if (zhenghong.pressure) {
+    // Both towers rise from the podium roof. Keep a plume at each tower foot.
+    Object.assign(zhenghong, { x: 132, y: 34, z: -698, radius: 72 });
+    nodes.push({ ...zhenghong, z: -582, radius: 62 });
+  }
+  const { netState } = getEnvAtTime(simSec, events, overrides);
+  if (netState.jhClosed) {
+    const { x, z, eastX, eastZ } = ANCHOR_MAP.A07;
+    nodes.push({ x, z, radius: 63, pressure: 0, surplus: 0, closure: 1 });
+    nodes.push({ x: eastX, z: eastZ, radius: 63, pressure: 0, surplus: 0, closure: 1 });
+  }
+  if (netState.nongyeClosed) {
+    const { x, z, eastX, eastZ } = ANCHOR_MAP.A11;
+    nodes.push({ x: (x + eastX) / 2, z: (z + eastZ) / 2, radius: 53, pressure: 0, surplus: 0, closure: 1 });
+  }
+  return nodes;
+}
+
 async function main() {
+  const workerPayload = byId('opsWorkerJS');
+  const workerCode = workerPayload.textContent;
+  workerPayload.remove();
   const canvas = byId('canvas');
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -410,6 +497,7 @@ async function main() {
     dirty = true,
     external = false;
   let prevRender = 0;
+  let opsController, opsOverlay, pointCloud, streetGuide;
   const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const prepared = new Set();
   scene.traverse(object => {
@@ -430,7 +518,8 @@ async function main() {
   const timeControl=transition([2]), weatherControl=transition(weatherPresets.wet);
   const fogColors=[0xa3bfd5,0xb68e8a,0x364665,0x1d2942].map(hex=>new THREE.Color(hex));
   const sunRange=lightDirection.length();
-  let lastTimeKey=2, wetness=1, drizzle=0, primingWeather=true, weatherKey='wet';
+  let lastTimeKey=2, lastFogTimeKey=2, targetTimeKey=2;
+  let wetness=1, drizzle=0, primingWeather=true, weatherKey='wet';
   function updateEnvironment(now) {
     const [key]=timeControl.sample(now);
     if(key!==lastTimeKey){
@@ -443,10 +532,14 @@ async function main() {
       sun.color.copy(a.sun).lerp(b.sun,f);sun.intensity=mix(a.sunlight,b.sunlight,f);
       hemisphere.color.copy(a.hemi).lerp(b.hemi,f);hemisphere.groundColor.copy(a.ground).lerp(b.ground,f);
       hemisphere.intensity=mix(a.skylight,b.skylight,f);rim.intensity=mix(a.rim,b.rim,f);
-      scene.fog.color.copy(fogColors[i]).lerp(fogColors[j],f);
       setRoadLights(atmosphere.night.value);
       setTreeLights(atmosphere.night.value);
       lastTimeKey=key;
+    }
+    if (!pointCloud?.isEffectivelyActive() && key !== lastFogTimeKey) {
+      const i = Math.floor(key);
+      scene.fog.color.copy(fogColors[i]).lerp(fogColors[Math.min(i + 1, 3)], key - i);
+      lastFogTimeKey = key;
     }
     const state=weatherControl.sample(now);
     wetness=state[0]; drizzle=state[1]; scene.fog.density=.00034*state[2];
@@ -456,7 +549,12 @@ async function main() {
       const button=event.target.closest('button');
       if(!button || button.getAttribute('aria-pressed')==='true')return;
       const now=performance.now();
-      if(button.dataset.time!==undefined) timeControl.select([Number(button.dataset.time)],now);
+      // The Ops popover owns these buttons when its simulation clock is running.
+      if (!filmMode && group.closest('#opsEnvPopover')) return;
+      if(button.dataset.time!==undefined) {
+        targetTimeKey = Number(button.dataset.time);
+        timeControl.select([targetTimeKey],now);
+      }
       else {
         weatherKey=button.dataset.weather;
         weatherControl.select(weatherPresets[weatherKey],now);
@@ -495,6 +593,7 @@ async function main() {
   const fullAO = ao.blendIntensity;
   let aoTarget = fullAO, lastAOTime = performance.now(), scaleTarget = 1, currentScale = 1;
   const pinPosTmp = new THREE.Vector3();
+  let opsVisible = true;
   function draw() {
     if (profile) renderer.info.reset();
     const now=performance.now();
@@ -518,7 +617,9 @@ async function main() {
     if(Math.abs(ao.blendIntensity-aoTarget)<.002) ao.blendIntensity=aoTarget;
     ao.enabled = altitude < 265 && ao.blendIntensity > .002;
     const weatherTime=external || playStart!==null ? streetTime : now/1000;
-    weather.update(weatherTime,drizzle,night,primingWeather);
+    const aerial = altitude > 120 || pointCloud?.isEffectivelyActive();
+    const streetRain = aerial ? 0 : drizzle;
+    weather.update(weatherTime, streetRain, night, primingWeather && !aerial);
     wet.update(camera,streetTime,streetLife.vehiclePoses,wetness,drizzle,night,weatherTime);
     for (const { id, el, p } of pins) {
       el.hidden = selected !== 'all';
@@ -536,6 +637,14 @@ async function main() {
       el.style.left = x + 'px';
       el.style.top = y + 'px';
       el.classList.toggle('label-left', id === 'north' || (id === 'south' && x > innerWidth * .64));
+    }
+    if (opsOverlay) {
+      const visible = !document.body.classList.contains('ops-clean');
+      if (visible !== opsVisible) {
+        opsVisible = visible;
+        opsOverlay.setVisible(visible);
+      }
+      opsOverlay.update(now / 1000, innerWidth, innerHeight, streetGuide.isActive());
     }
     composer.render();
     primingWeather=false;
@@ -609,6 +718,13 @@ async function main() {
       setLivePose(p);
       return;
     }
+    transitionToPose(p);
+  }
+  function transitionToPose(p) {
+    if (reduceMotion) {
+      setLivePose(p);
+      return;
+    }
     move = {
       start: performance.now(),
       fromEye: camera.position.clone(),
@@ -652,7 +768,7 @@ async function main() {
     } else if (playStart !== null) {
       render((performance.now()-playStart)/1000);
     } else if (!initialized) {
-      preset('north', false);
+      preset(filmMode ? 'north' : 'all', false);
       initialized = true;
     } else {
       const v = viewports[selected];
@@ -1103,6 +1219,92 @@ async function main() {
   });
 
   size();
+  if (!filmMode) {
+    const engineClient = await createOpsEngineClient(workerCode);
+    pointCloud = createPointCloudController(scene, () => scene.children, scene.background);
+    opsOverlay = createOpsOverlay(scene, camera, {
+      labelsLayer: byId('opsLabelsLayer'),
+      leaderSvg: byId('opsLeaderSvg'),
+      tagList: byId('opsTagList'),
+      onSelectEntity: ({ id }) => opsController.selectEntity(id),
+    });
+    streetGuide = createStreetGuide(scene, camera, {
+      isDragging: () => Boolean(handling) || selected !== 'free' || playStart !== null,
+      setExternalPose: (eye, aim, fov) => setLivePose({ eye, aim, fov }),
+      releaseControl: () => { dirty = true; },
+    });
+    opsController = createOpsController({
+      engineClient,
+      hooks: {
+        focusWorldPoint({ x, y, z, radius, name, kind }) {
+          takeOver();
+          const span = radius * (kind === 'route' ? 1.7 : 1);
+          setLivePose({
+            eye: new THREE.Vector3(x + span * 0.9, y + span * 1.25, z + span * 0.8),
+            aim: new THREE.Vector3(x, y, z),
+            fov: 42,
+          });
+          byId('name').textContent = name;
+          lastLabel = '';
+        },
+        setEnvTimeAndWeather(simSec, nextWeather) {
+          const envKey = simSecToEnvKey(simSec);
+          const now = performance.now();
+          if (envKey !== targetTimeKey) {
+            targetTimeKey = envKey;
+            timeControl.select([envKey], now);
+            for (const button of document.querySelectorAll('.env-group button[data-time]')) {
+              button.setAttribute('aria-pressed', String(Number(button.dataset.time) === Math.round(envKey)));
+            }
+          }
+          if (nextWeather !== weatherKey) {
+            weatherKey = nextWeather;
+            weatherControl.select(weatherPresets[weatherKey], now);
+            for (const button of document.querySelectorAll('.env-group button[data-weather]')) {
+              button.setAttribute('aria-pressed', String(button.dataset.weather === weatherKey));
+            }
+            if (selected === 'bankReflection') { lastLabel = ''; label(selected); }
+          }
+          if (external) {
+            external = false;
+            liveClock = now;
+          }
+          dirty = true;
+        },
+        setPointCloudMode: (enabled) => pointCloud.setEnabled(enabled),
+        setForceCinema: (flag) => pointCloud.setForceCinema(flag),
+        isPointCloudEffectivelyActive: () => pointCloud.isEffectivelyActive(),
+        syncOverlay(payload) {
+          const merchants = getMerchantPressure(payload);
+          opsOverlay.syncSnapshot({ ...payload, merchants });
+          pointCloud.updateHeatNodes(getHeatNodes({ ...payload, merchants }));
+          dirty = true;
+        },
+        setSwapShowcase(showcase, active, frameCamera) {
+          opsOverlay.setSwapShowcase(showcase, active);
+          if (frameCamera && active && !handling) {
+            takeOver();
+            transitionToPose({
+              eye: vec([535, 285, -300]),
+              aim: vec([197, 42, -575]),
+              fov: 45,
+            });
+          }
+          dirty = true;
+        },
+        setHighlightedRoute: (route, label) => opsOverlay.setHighlightedRoute(route, label),
+        startGuide(route, options) {
+          takeOver();
+          return streetGuide.startRoute(route, options);
+        },
+        rerouteGuide: (route) => streetGuide.updateRouteFromCurrentPos(route),
+        stopGuide: () => streetGuide.stop(),
+        getGuideState: () => streetGuide.getProgressState(),
+        setGuidePaused: (flag) => streetGuide.setPaused(flag),
+      },
+    });
+    await opsController.init();
+  }
   for (const k of Object.keys(viewports)) byId(k).onclick = () => preset(k);
 
   byId('play').onclick = () => {
@@ -1152,11 +1354,24 @@ async function main() {
     applyComposerScale(scaleTarget);
     elapsed = measured = 0;
   }
+  function updateOps(now, dt) {
+    if (!opsController) return;
+    opsController.tick(dt);
+    streetGuide.update(dt);
+    const cloudWasActive = pointCloud.isEffectivelyActive();
+    pointCloud.update(now / 1000, camera, dt);
+    if (cloudWasActive || pointCloud.isEffectivelyActive() || streetGuide.isActive() ||
+        now - prevRender >= 1000 / 30) dirty = true;
+  }
+  let lastOpsNow = performance.now();
   function animate(now) {
     requestAnimationFrame(animate);
+    const dt = Math.min(0.1, Math.max(0, (now - lastOpsNow) / 1000));
+    lastOpsNow = now;
     if (external) return;
     motionBudget(now);
     if (playStart !== null) {
+      if (!document.hidden) updateOps(now, dt);
       const t = (now - playStart) / 1000;
       if (t >= filmDuration) {
         render(filmDuration);
@@ -1180,6 +1395,7 @@ async function main() {
       liveClock = now;
       return;
     }
+    updateOps(now, dt);
     if (!reduceMotion) {
       // Keep traffic and media in real time even during an uninterrupted drag.
       streetTime += Math.max(0, Math.min((now - liveClock) / 1000, 0.25));

@@ -14,7 +14,7 @@ if (process.argv.length > 4 || !output.toLowerCase().endsWith('.html') || output
 const template = await readFile(join(root, 'src', 'page.html'), 'utf8');
 const marker = /##([a-z][a-z\d]*)##/gi;
 const keys = [...template.matchAll(marker)].map(match => match[1]);
-for (const key of ['GLB', 'JS']) {
+for (const key of ['GLB', 'OPSWORKER', 'JS']) {
   if (!keys.includes(key)) throw new Error('页面模板缺少占位符 ' + key);
 }
 if (keys.length !== new Set(keys).size) throw new Error('页面模板含重复占位符');
@@ -45,21 +45,22 @@ async function loadGlbPayload() {
 }
 
 async function valueFor(key) {
-  if (key === 'JS') {
+  if (key === 'JS' || key === 'OPSWORKER') {
     const result = await build({
       absWorkingDir: root,
-      entryPoints: ['src/main.js'],
+      entryPoints: [key === 'JS' ? 'src/main.js' : 'src/ops/worker.js'],
       bundle: true,
       write: false,
       minify: true,
       format: 'iife',
       platform: 'browser',
-      define: { 'import.meta.url': 'document.baseURI' },
+      define: key === 'JS' ? { 'import.meta.url': 'document.baseURI' } : undefined,
     });
     return result.outputFiles[0].text.replace(/<\/script/gi, match => '<\\/' + match.slice(2));
   }
   if (key === 'GLB') return (await loadGlbPayload()).data;
   if (key === 'GLBCOMP') return (await loadGlbPayload()).comp;
+  if (key === 'OPSCSS') return readFile(join(root, 'src', 'ops', 'ops.css'), 'utf8');
   const path = files.get(key);
   if (!path) throw new Error('未识别的页面占位符 ' + key);
   const bytes = await readFile(path);
