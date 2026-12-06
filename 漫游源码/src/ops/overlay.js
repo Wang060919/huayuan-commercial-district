@@ -3,6 +3,7 @@ import { ANCHORS, STORES, ANCHOR_MAP, STORE_MAP, DEFAULT_EVENTS } from './scenar
 import { NETWORK_EDGES, EDGE_MAP, groundYAt, isEdgeOpen } from './network.js';
 import { buildRoutePolyline3D, findBestRoute } from './routing.js';
 import { guideDisplayY } from './guide.js';
+import { getStorePose } from './storefronts.js';
 
 const LANDMARKS = { S01: '正弘城', S05: '万达坊餐吧', S11: '国贸360' };
 const JH_EDGES = NETWORK_EDGES.filter(edge =>
@@ -302,10 +303,13 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
         line.setAttribute('stroke-width', '1.5');
         tagList.append(button);
         leaderSvg.append(line);
-        badge = { button, dot, text, line, entity, width: 0, height: 0, needsMeasure: true,
+        const badgeWorld = getStorePose(id)?.badgeWorld;
+        badge = { button, dot, text, line, entity, badgeWorld, width: 0, height: 0, needsMeasure: true,
           lastX: Infinity, lastY: Infinity, lastLeader: [Infinity, Infinity, Infinity, Infinity] };
         setBadgeHidden(badge, true);
         badges.set(id, badge);
+      } else {
+        badge.badgeWorld = getStorePose(id)?.badgeWorld;
       }
       const state = jhClosed && id === 'A07' ? 'is-hot' : activity(id);
       const status = state === 'is-hot' ? id === 'A07' ? '通道封控' : '排队预警' : state === 'is-ok' ? id === 'S05' ? '接力中' : '余桌可承接' : '';
@@ -402,11 +406,18 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
     batch.apply(flows);
   }
 
+  function syncBadgeAnchors() {
+    for (const [id, badge] of badges) {
+      badge.badgeWorld = getStorePose(id)?.badgeWorld;
+    }
+  }
+
   refreshBadges();
   refreshRings();
 
   return {
     root,
+    syncBadgeAnchors,
     syncSnapshot(payload = {}) {
       let { snapshot, strategyId, simSec, events, overrides, focusedId } = payload;
       const { result, frame } = snapshotAt(snapshot, strategyId, simSec ?? Infinity);
@@ -457,16 +468,20 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
       refreshBadges();
     },
 
-    setHighlightedRoute(route, label) {
+    setHighlightedRoute(route, label, visualPoints = null) {
       const batch = geometryBuilder();
-      const points = routePoints(route).map(point => Array.isArray(point) ? point : {
-        ...point, y: guideDisplayY(point.x, point.y, point.z, point.edgeId),
+      const source = Array.isArray(visualPoints) && visualPoints.length >= 2 ? visualPoints : routePoints(route);
+      const points = source.map(point => {
+        const { x, y, z, edgeId } = Array.isArray(point)
+          ? { x: point[0], y: point[1], z: point[2] }
+          : point;
+        return { x, y: guideDisplayY(x, y, z, edgeId), z };
       });
       addRibbon(batch, points, 1.4, 0x1a73e8, 0.25);
       batch.apply(highlight);
-      highlight.userData.label = label ?? '';
+      highlight.userData.label = typeof label === 'string' ? label : label?.text ?? '';
       const namedStore = typeof label === 'string'
-        ? STORES.find(store => label === store.shortName || label.endsWith(` · ${store.shortName}`))
+        ? STORES.find(store => label === store.name || label === store.shortName || label.endsWith(` · ${store.shortName}`))
         : undefined;
       activeDestination = route ? label?.destinationId ?? namedStore?.id ?? destinationId(route) : undefined;
       refreshRings();
@@ -511,6 +526,8 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
       for (const id of ids) {
         const badge = badges.get(id);
         if (!badge) continue;
+        const badgeWorld = getStorePose(id)?.badgeWorld ?? badge.badgeWorld;
+        badge.badgeWorld = badgeWorld;
         const { entity, button, line, width, height } = badge;
         if (!width || (destination && id !== activeDestination &&
           (entity.x - destination.x) ** 2 + (entity.z - destination.z) ** 2 <= 70 ** 2)) {
@@ -520,13 +537,16 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
         const ground = groundYAt(entity.x, entity.z, entity.layer);
         const displayY = id === activeDestination && entity.nodeId === 'A14'
           ? groundYAt(entity.x, entity.z) : ground;
-        projected.set(entity.x, ground + 0.25, entity.z);
+        if (badgeWorld) projected.set(...badgeWorld);
+        else projected.set(entity.x, ground + 0.25, entity.z);
         if (street && id !== activeDestination && camera.position.distanceToSquared(projected) > 220 ** 2) {
           setBadgeHidden(badge, true);
           continue;
         }
-        projected.y = (street ? displayY : Math.max(ground, groundYAt(entity.x, entity.z))) + 0.25;
-        if (!street && !swapping && id === 'S01') projected.set(167, 34, -684);
+        if (!badgeWorld) {
+          projected.y = (street ? displayY : Math.max(ground, groundYAt(entity.x, entity.z))) + 0.25;
+          if (!street && !swapping && id === 'S01') projected.set(167, 34, -684);
+        }
         inCamera.copy(projected).applyMatrix4(camera.matrixWorldInverse);
         projected.project(camera);
         if (inCamera.z >= 0 || Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || Math.abs(projected.z) > 1) {

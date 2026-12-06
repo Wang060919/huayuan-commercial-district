@@ -751,71 +751,108 @@ function walkingGeometry(style, poseCount) {
 
 // Intersect each route with the ground triangles in XZ once. Within a triangle the
 // height is linear, including on ramps. Overlapping paving contributes its upper surface.
-function groundWalkingRoutes(root) {
+function groundWalkingRoutes(root, groundCandidates = null) {
   const ground = [];
-  root.traverseVisible(mesh => {
-    if (!mesh.isMesh || mesh.isInstancedMesh) return;
-    const label = [mesh.name, mesh.parent?.name, ...[mesh.material].flat().map(m => m.name)].join(' ');
-    if (/座凳|种植|花池|树池/.test(label)) return;
-    if (!/研究范围|地块|用地|步面|步行道|铺装|铺地|花岗|人行道|草坪|低矮地被|台阶|缘石|\b(road|artery|bridge)\b/.test(label)) return;
-    ground.push({mesh, box: new THREE.Box3().setFromObject(mesh)});
+  if (Array.isArray(groundCandidates) && groundCandidates.length) {
+    for (const item of groundCandidates) {
+      if (!item.isWalkingGround) continue;
+      const g = item.mesh.geometry;
+      if (!g.boundingBox) g.computeBoundingBox();
+      ground.push({
+        mesh: item.mesh,
+        matrixWorld: item.matrixWorld,
+        box: g.boundingBox.clone().applyMatrix4(item.matrixWorld),
+      });
+    }
+  } else {
+    root.traverseVisible(mesh => {
+      if (!mesh.isMesh || mesh.isInstancedMesh) return;
+      const label = [mesh.name, mesh.parent?.name, ...[mesh.material].flat().map(m => m.name)].join(' ');
+      if (/座凳|种植|花池|树池/.test(label)) return;
+      if (!/研究范围|地块|用地|步面|步行道|铺装|铺地|花岗|人行道|草坪|低矮地被|台阶|缘石|\b(road|artery|bridge)\b/.test(label)) return;
+      ground.push({mesh, matrixWorld: mesh.matrixWorld, box: new THREE.Box3().setFromObject(mesh)});
+    });
+  }
+  const routeEntries = walkingRoutes.map(([x,z,ex,ez,speed]) => {
+    const dx = ex - x, dz = ez - z, lengthSq = dx * dx + dz * dz;
+    const minX = Math.min(x, ex), minZ = Math.min(z, ez), maxX = Math.max(x, ex), maxZ = Math.max(z, ez);
+    return {
+      x, z, ex, ez, dx, dz, lengthSq, minX, minZ, maxX, maxZ, speed,
+      bounds: new THREE.Box3(new THREE.Vector3(minX, -2, minZ), new THREE.Vector3(maxX, 1.5, maxZ)),
+      spans: [],
+    };
   });
   const points = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
   const side = [0,0,0], normal = new THREE.Vector3(), hit = new THREE.Vector3();
   const ray = new THREE.Ray(new THREE.Vector3(), new THREE.Vector3(0,-1,0));
-  return walkingRoutes.map(([x,z,ex,ez,speed]) => {
-    const dx=ex-x, dz=ez-z, lengthSq=dx*dx+dz*dz, spans=[];
-    const [minX, minZ, maxX, maxZ] = [Math.min(x, ex), Math.min(z, ez), Math.max(x, ex), Math.max(z, ez)];
-    const bounds = new THREE.Box3(new THREE.Vector3(minX, -2, minZ), new THREE.Vector3(maxX, 1.5, maxZ));
-    for (const {mesh,box} of ground) {
-      if (!box.intersectsBox(bounds)) continue;
-      const {index, attributes:{position}}=mesh.geometry;
-      const count=index ? index.count : position.count;
-      for(let i=0;i<count;i+=3){
-        for(let k=0;k<3;k++){
-          points[k].fromBufferAttribute(position,index ? index.getX(i+k) : i+k).applyMatrix4(mesh.matrixWorld);
-        }
-        const [a, b, c] = points;
-        if (Math.max(a.x, b.x, c.x) < minX || Math.min(a.x, b.x, c.x) > maxX ||
-            Math.max(a.z, b.z, c.z) < minZ || Math.min(a.z, b.z, c.z) > maxZ) continue;
+  const matching = [];
+  for (const {mesh, matrixWorld, box} of ground) {
+    matching.length = 0;
+    let uMinX = Infinity, uMinZ = Infinity, uMaxX = -Infinity, uMaxZ = -Infinity;
+    for (const r of routeEntries) {
+      if (!box.intersectsBox(r.bounds)) continue;
+      matching.push(r);
+      if (r.minX < uMinX) uMinX = r.minX;
+      if (r.minZ < uMinZ) uMinZ = r.minZ;
+      if (r.maxX > uMaxX) uMaxX = r.maxX;
+      if (r.maxZ > uMaxZ) uMaxZ = r.maxZ;
+    }
+    if (!matching.length) continue;
+    const {index, attributes:{position}} = mesh.geometry;
+    const count = index ? index.count : position.count;
+    for (let i = 0; i < count; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        points[k].fromBufferAttribute(position, index ? index.getX(i + k) : i + k).applyMatrix4(matrixWorld);
+      }
+      const [a, b, c] = points;
+      const tMinX = Math.min(a.x, b.x, c.x), tMaxX = Math.max(a.x, b.x, c.x);
+      const tMinZ = Math.min(a.z, b.z, c.z), tMaxZ = Math.max(a.z, b.z, c.z);
+      if (tMaxX < uMinX || tMinX > uMaxX || tMaxZ < uMinZ || tMinZ > uMaxZ) continue;
+      THREE.Triangle.getNormal(a, b, c, normal);
+      if (Math.abs(normal.y) < .65) continue;
+      for (const r of matching) {
+        if (tMaxX < r.minX || tMinX > r.maxX || tMaxZ < r.minZ || tMinZ > r.maxZ) continue;
+        const {x, z, dx, dz, lengthSq, spans} = r;
         for (let k = 0; k < 3; k++) {
           const p = points[k];
           side[k] = dx * (p.z - z) - dz * (p.x - x);
         }
-        if(side.every(v=>v>0) || side.every(v=>v<0)) continue;
-        let lo=Infinity, hi=-Infinity;
-        for(let k=0;k<3;k++){
-          const j=(k+1)%3;
-          if(side[k]*side[j]>0 || side[k]===side[j]) continue;
-          const u=side[k]/(side[k]-side[j]), a=points[k], b=points[j];
-          const t=((a.x+u*(b.x-a.x)-x)*dx+(a.z+u*(b.z-a.z)-z)*dz)/lengthSq;
-          lo=Math.min(lo,t); hi=Math.max(hi,t);
+        if ((side[0] > 0 && side[1] > 0 && side[2] > 0) || (side[0] < 0 && side[1] < 0 && side[2] < 0)) continue;
+        let lo = Infinity, hi = -Infinity;
+        for (let k = 0; k < 3; k++) {
+          const j = (k + 1) % 3;
+          if (side[k] * side[j] > 0 || side[k] === side[j]) continue;
+          const u = side[k] / (side[k] - side[j]), pa = points[k], pb = points[j];
+          const t = ((pa.x + u * (pb.x - pa.x) - x) * dx + (pa.z + u * (pb.z - pa.z) - z) * dz) / lengthSq;
+          lo = Math.min(lo, t);
+          hi = Math.max(hi, t);
         }
-        lo=Math.max(0,lo); hi=Math.min(1,hi);
-        if(hi<=lo) continue;
-        THREE.Triangle.getNormal(...points,normal);
-        if(Math.abs(normal.y)<.65) continue;
-        const mid=(lo+hi)/2;
-        ray.origin.set(x+mid*dx,1.5,z+mid*dz);
-        if(!ray.intersectTriangle(...points,false,hit)) continue;
-        const slope=-(normal.x*dx+normal.z*dz)/normal.y;
-        spans.push({lo,hi,slope,intercept:hit.y-mid*slope});
+        lo = Math.max(0, lo);
+        hi = Math.min(1, hi);
+        if (hi <= lo) continue;
+        const mid = (lo + hi) / 2;
+        ray.origin.set(x + mid * dx, 1.5, z + mid * dz);
+        if (!ray.intersectTriangle(a, b, c, false, hit)) continue;
+        const slope = -(normal.x * dx + normal.z * dz) / normal.y;
+        spans.push({lo, hi, slope, intercept: hit.y - mid * slope});
       }
     }
+  }
+  return routeEntries.map(({x, z, ex, ez, speed, spans}) => {
     // The district base is continuous even across joints in the granite.
     const heightAt = t => {
-      let height=-Infinity;
-      for(const s of spans) if(t>=s.lo-1e-7 && t<=s.hi+1e-7)
-        height=Math.max(height,s.intercept+s.slope*t);
-      if(!Number.isFinite(height)) throw new Error('Missing walking surface at '+[x+t*dx,z+t*dz]);
+      let height = -Infinity;
+      for (const s of spans) if (t >= s.lo - 1e-7 && t <= s.hi + 1e-7)
+        height = Math.max(height, s.intercept + s.slope * t);
+      if (!Number.isFinite(height)) throw new Error('Missing walking surface at ' + [x + t * (ex - x), z + t * (ez - z)]);
       return height;
     };
-    return {x,z,ex,ez,speed,heightAt};
+    return {x, z, ex, ez, speed, heightAt};
   });
 }
 
-function pedestrians(scene, root) {
-  const routes = groundWalkingRoutes(root);
+function pedestrians(scene, root, groundCandidates = null) {
+  const routes = groundWalkingRoutes(root, groundCandidates);
   const material = new THREE.MeshStandardMaterial({vertexColors: true, roughness: .89});
   material.onBeforeCompile = shader => {
     shader.vertexShader='varying vec3 walkerWorld;\n'+shader.vertexShader.replace('#include <worldpos_vertex>',
@@ -916,11 +953,12 @@ function pedestrians(scene, root) {
     }
     contacts.instanceMatrix.needsUpdate=true;
   }
-  return { setVisible, update };
+  return { setVisible, update, meshes: [contacts, ...groups.map(g => g.ob)] };
 }
 
 const vec = (values) => new THREE.Vector3(...values);
-export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null) {
+
+export function hideOfflineTraffic(cityAsset) {
   // Offline context contains vehicles posed on these same routes. Exclude their entire
   // primitive hierarchy before main's material batching, including GLTFLoader's split meshes.
   (cityAsset?.scene || cityAsset)?.traverse((node) => {
@@ -929,31 +967,9 @@ export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null
       node.traverse((part) => { part.visible = false; });
     }
   });
-  let hero;
-  if (heroPromise) {
-    hero = (await heroPromise).scene;
-  } else {
-    const decoderURLs = ['dracoJS', 'dracoWASM'].map((id, i) =>
-      URL.createObjectURL(
-        new Blob([bytes(id)], {
-          type: i ? 'application/wasm' : 'text/javascript',
-        }),
-      ),
-    );
-    const decoder = new DRACOLoader()
-      .setDecoderPath({ js: decoderURLs[0], wasm: decoderURLs[1] })
-      .setWorkerLimit(2);
-    try {
-      hero = (
-        await new GLTFLoader()
-          .setDRACOLoader(decoder)
-          .parseAsync(bytes('carbytes'), '')
-      ).scene;
-    } finally {
-      decoder.dispose();
-      decoderURLs.forEach((u) => URL.revokeObjectURL(u));
-    }
-  }
+}
+
+function assembleHeroCar(scene, hero) {
   const bodyFinish = new THREE.MeshPhysicalMaterial({
     color: 0x9c3537,
     metalness: 0.66,
@@ -980,11 +996,15 @@ export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null
     metalness: 0.85,
     roughness: 0.27,
   });
+  let rearMesh = null;
   hero.traverse((o) => {
     if (!o.isMesh) return;
     if (o.name === 'body') o.material = bodyFinish;
     if (o.name === 'glass') o.material = windowFinish;
-    if (o.name === 'lights_red') o.material = tailFinish;
+    if (o.name === 'lights_red') {
+      o.material = tailFinish;
+      rearMesh = o;
+    }
     if (o.name === 'trim' || o.name.startsWith('rim_')) o.material = rims;
     o.castShadow = false;
     o.receiveShadow = true;
@@ -1089,7 +1109,98 @@ export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null
       }
     }
   }
+  hero.visible = false;
   scene.add(hero);
+  return { hero, wheels, rearMesh };
+}
+
+export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null, options = {}) {
+  const { lazyDetail = false, groundCandidates = null, onHydrated = null } = options;
+  hideOfflineTraffic(cityAsset);
+
+  let hero = null, wheels = [], rearMesh = null, rearProxy = null;
+  let heroLoadPromise = null;
+  let peopleApi = null;
+  let hasLastState = false, lastT = 0, hasLastCameraPos = false, lastForceFullDetail = false;
+  const lastCameraPos = new THREE.Vector3();
+
+  function syncHeroPose(t, cameraPos = null, forceFullDetail = false) {
+    if (!hero) return false;
+    const altitude = cameraPos ? cameraPos.y : 0;
+    const [heroX, heroZ, heroYaw, heroY, heroTravel] = vehiclePoses[0];
+    hero.position.set(heroX, heroY, heroZ);
+    if (forceFullDetail || !cameraPos) {
+      hero.visible = true;
+    } else {
+      const distSq = (hero.position.x - cameraPos.x) ** 2 + (hero.position.z - cameraPos.z) ** 2;
+      hero.visible = altitude <= 85 && distSq <= 145 * 145;
+    }
+    if (hero.visible) {
+      hero.rotation.y = heroYaw + Math.PI;
+      for (const w of wheels) w.rotation.x = heroTravel / 0.339;
+      hero.updateMatrixWorld();
+    }
+    if (rearProxy) rearProxy.visible = !hero.visible;
+    return hero.visible;
+  }
+
+  async function hydrateHero() {
+    if (hero) return hero;
+    if (heroLoadPromise) return heroLoadPromise;
+    heroLoadPromise = (async () => {
+      let heroScene;
+      if (heroPromise) {
+        heroScene = (await heroPromise).scene;
+      } else {
+        const [jsBuf, wasmBuf, carBuf] = await Promise.all([
+          Promise.resolve(bytes('dracoJS')),
+          Promise.resolve(bytes('dracoWASM')),
+          Promise.resolve(bytes('carbytes')),
+        ]);
+        const decoderURLs = [jsBuf, wasmBuf].map((buf, i) =>
+          URL.createObjectURL(new Blob([buf], { type: i ? 'application/wasm' : 'text/javascript' })),
+        );
+        const decoder = new DRACOLoader()
+          .setDecoderPath({ js: decoderURLs[0], wasm: decoderURLs[1] })
+          .setWorkerLimit(1);
+        try {
+          heroScene = (await new GLTFLoader().setDRACOLoader(decoder).parseAsync(carBuf, '')).scene;
+        } finally {
+          decoder.dispose();
+          decoderURLs.forEach((u) => URL.revokeObjectURL(u));
+        }
+      }
+      const built = assembleHeroCar(scene, heroScene);
+      hero = built.hero;
+      wheels = built.wheels;
+      rearMesh = built.rearMesh;
+      rearProxy = scene.getObjectByName('hero · 高亮尾灯');
+      if (rearProxy && rearMesh) rearMesh.material = rearProxy.material;
+      if (hasLastState) syncHeroPose(lastT, hasLastCameraPos ? lastCameraPos : null, lastForceFullDetail);
+      onHydrated?.([hero]);
+      return hero;
+    })();
+    return heroLoadPromise;
+  }
+
+  function hydratePedestrians() {
+    if (peopleApi) return peopleApi;
+    peopleApi = pedestrians(scene, cityAsset?.scene || cityAsset, groundCandidates);
+    const showContacts = hasLastState && (lastForceFullDetail || !hasLastCameraPos || lastCameraPos.y <= 110);
+    peopleApi.setVisible(showContacts);
+    if (showContacts) peopleApi.update(lastT);
+    onHydrated?.(peopleApi.meshes);
+    return peopleApi;
+  }
+
+  function hydrateDetail() {
+    hydratePedestrians();
+    return hydrateHero();
+  }
+
+  if (!lazyDetail) {
+    await hydrateHero();
+  }
 
   const traffic = createTraffic();
   const { cars, poses: vehiclePoses } = traffic;
@@ -1136,24 +1247,20 @@ export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null
   darkPatch.frustumCulled = false;
   scene.add(darkPatch);
   const dummy = new THREE.Object3D();
-  const { setVisible: showPeople, update: updatePeople } = pedestrians(scene, cityAsset.scene || cityAsset);
+  if (!lazyDetail) {
+    hydratePedestrians();
+  }
   function update(t, night = 1, wet = 1, rain = 0, cameraPos = null, forceFullDetail = false) {
+    hasLastState = true;
+    lastT = t;
+    hasLastCameraPos = Boolean(cameraPos);
+    if (cameraPos) lastCameraPos.copy(cameraPos);
+    lastForceFullDetail = forceFullDetail;
+
     traffic.sample(t);
     const altitude = cameraPos ? cameraPos.y : 0;
     const showContacts = forceFullDetail || altitude <= 110;
-    const [heroX, heroZ, heroYaw, heroY, heroTravel] = vehiclePoses[0];
-    hero.position.set(heroX, heroY, heroZ);
-    if (forceFullDetail || !cameraPos) {
-      hero.visible = true;
-    } else {
-      const distSq = (hero.position.x - cameraPos.x) ** 2 + (hero.position.z - cameraPos.z) ** 2;
-      hero.visible = altitude <= 85 && distSq <= 145 * 145;
-    }
-    if (hero.visible) {
-      hero.rotation.y = heroYaw + Math.PI;
-      for (const w of wheels) w.rotation.x = heroTravel / 0.339;
-      hero.updateMatrixWorld();
-    }
+    const heroVisible = syncHeroPose(t, cameraPos, forceFullDetail);
 
     darkPatch.visible = showContacts;
     if (showContacts) {
@@ -1167,12 +1274,23 @@ export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null
       darkPatch.instanceMatrix.needsUpdate = true;
     }
     const showWheels = forceFullDetail || altitude <= 75;
-    updateFleet(t, vehiclePoses, night, wet, showWheels, !hero.visible);
+    updateFleet(t, vehiclePoses, night, wet, showWheels, !heroVisible);
     updateAvenue(t, vehiclePoses, night, wet, rain);
     updateSignals(t);
-    showPeople(showContacts);
-    if (showContacts) updatePeople(t);
+    if (peopleApi) {
+      peopleApi.setVisible(showContacts);
+      if (showContacts) peopleApi.update(t);
+    }
   }
   update(0);
-  return { update, track: traffic.track, vehiclePoses };
+  return {
+    update,
+    track: traffic.track,
+    vehiclePoses,
+    hydrateHero,
+    hydratePedestrians,
+    hydrateDetail,
+    isHeroReady: () => Boolean(hero),
+    isPedestriansReady: () => Boolean(peopleApi),
+  };
 }

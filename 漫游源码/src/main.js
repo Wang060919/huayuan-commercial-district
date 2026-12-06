@@ -9,7 +9,7 @@ import { applyColabUpgrade } from './colab-upgrade.js';
 import { addSouthFinishes } from './south-finishes.js';
 import { addLandmarkFinishes } from './landmarks.js';
 import { addRoads } from './roads.js';
-import { captureEntrance } from './plaza-probe.js';
+import { captureEntrance, prepareEntranceProbes } from './plaza-probe.js';
 import { createWetReflections, rainCoverUniforms } from './wet-reflections.js';
 import { addBlocks } from './blocks.js';
 import { addPlants } from './plants.js';
@@ -20,7 +20,9 @@ import { createOpsOverlay, getMerchantPressure } from './ops/overlay.js';
 import { classifyCloudSurface, createPointCloudController } from './ops/pointcloud.js';
 import { ANCHOR_MAP, STORES, simSecToEnvKey } from './ops/scenarios.js';
 import { getEnvAtTime } from './ops/simulation.js';
-import { createOpsEngine } from './ops/worker.js';
+import * as StorefrontsMod from './ops/storefronts.js';
+
+const { createStorefronts, buildVisualGuidePoints, getStorePose, prepareStorefrontGlb } = StorefrontsMod;
 
 const byId = (id) => document.getElementById(id);
 const vec = (values) => new THREE.Vector3(...values);
@@ -29,18 +31,114 @@ const filmMode = new URLSearchParams(location.search).get('film') === '1';
 const MACRO_DETAIL = /地面|地坪|铺装|地形|路面|道路|广场|塔楼|双塔|北塔|南塔|钟楼|主楼|大屏|媒体|幕墙|terrain|pavement|plaza|tower|media/i;
 const MICRO_DETAIL = /展厅|橱窗|室内|桌椅|陈列|扶梯|书架|吊灯|踢脚|倒角|座椅|排水|路缘|填缝|嵌缝|轮胎|内饰|interior|trim|furniture|drain|curb/i;
 document.body.classList.toggle('film', filmMode);
-import { makeStreetLife } from './street-life.js';
-function bytes(id) {
-  const el = byId(id),
-    b64 = el.textContent.trim();
-  el.remove();
+import { hideOfflineTraffic, makeStreetLife } from './street-life.js';
+
+function decodeBase64Bytes(b64) {
   if (typeof Uint8Array.fromBase64 === 'function') {
-    return Uint8Array.fromBase64(b64).buffer;
+    return Uint8Array.fromBase64(b64);
   }
   const raw = atob(b64);
   const out = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-  return out.buffer;
+  return out;
+}
+
+function takePayloadBytes(id) {
+  const el = byId(id);
+  if (!el) throw new Error('Missing payload element #' + id);
+  const compression = el.dataset.compression || '';
+  const b64 = el.textContent.trim();
+  el.textContent = '';
+  el.remove();
+  return { rawBytes: decodeBase64Bytes(b64), compression };
+}
+
+const cachedDecoderBuffers = new Map();
+function releaseDracoCache() {
+  cachedDecoderBuffers.clear();
+}
+
+function bytesAsync(id) {
+  if ((id === 'dracoJS' || id === 'dracoWASM') && cachedDecoderBuffers.has(id)) {
+    return cachedDecoderBuffers.get(id);
+  }
+  const { rawBytes, compression } = takePayloadBytes(id);
+  const promise = compression
+    ? new Response(new Blob([rawBytes]).stream().pipeThrough(new DecompressionStream(compression))).arrayBuffer()
+    : Promise.resolve(rawBytes.buffer);
+  if (id === 'dracoJS' || id === 'dracoWASM') {
+    cachedDecoderBuffers.set(id, promise);
+  }
+  return promise;
+}
+
+function connectOpsWorker(worker) {
+  const pending = new Map();
+  let nextId = 0, failure = null;
+  worker.onmessage = ({ data: { id, ok, result, error } }) => {
+    const request = pending.get(id);
+    if (!request) return;
+    pending.delete(id);
+    if (ok) request.resolve(result);
+    else request.reject(new Error(error));
+  };
+  function fail(event) {
+    event?.preventDefault?.();
+    failure = new Error(event?.message || '运营 Worker 通信中断');
+    for (const request of pending.values()) request.reject(failure);
+    pending.clear();
+    worker.terminate();
+  }
+  worker.onerror = worker.onmessageerror = fail;
+  return {
+    dispatch(action, payload) {
+      return new Promise((resolve, reject) => {
+        if (failure) {
+          reject(failure);
+          return;
+        }
+        const id = ++nextId;
+        pending.set(id, { resolve, reject });
+        try {
+          worker.postMessage({ id, action, payload });
+        } catch (err) {
+          pending.delete(id);
+          reject(err);
+        }
+      });
+    },
+  };
+}
+
+function createInlineOpsWorker(workerCode) {
+  let onWorkerMessage = null;
+  const fakeSelf = {
+    onmessage: null,
+    postMessage(data) {
+      const cloned = structuredClone(data);
+      queueMicrotask(() => onWorkerMessage?.({ data: cloned }));
+    },
+  };
+  new Function('self', 'window', workerCode)(fakeSelf, undefined);
+  if (typeof fakeSelf.onmessage !== 'function') {
+    throw new Error('内联运营 Worker 初始化失败');
+  }
+  return {
+    postMessage(data) {
+      const cloned = structuredClone(data);
+      queueMicrotask(() => fakeSelf.onmessage?.({ data: cloned }));
+    },
+    set onmessage(handler) {
+      onWorkerMessage = handler;
+    },
+    get onmessage() {
+      return onWorkerMessage;
+    },
+    terminate() {
+      onWorkerMessage = null;
+      fakeSelf.onmessage = null;
+    },
+  };
 }
 
 async function createOpsEngineClient(workerCode) {
@@ -48,42 +146,11 @@ async function createOpsEngineClient(workerCode) {
   try {
     workerURL = URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' }));
     worker = new Worker(workerURL);
-    const pending = new Map();
-    let nextId = 0, failure;
-
-    worker.onmessage = ({ data: { id, ok, result, error } }) => {
-      const request = pending.get(id);
-      if (!request) return;
-      pending.delete(id);
-      if (ok) request.resolve(result);
-      else request.reject(new Error(error));
-    };
-    function fail(event) {
-      event.preventDefault();
-      failure = new Error(event.message || '运营 Worker 通信中断');
-      for (const request of pending.values()) request.reject(failure);
-      pending.clear();
-      worker.terminate();
-    }
-    worker.onerror = worker.onmessageerror = fail;
-
-    function dispatch(action, payload) {
-      return new Promise((resolve, reject) => {
-        if (failure) {
-          reject(failure);
-          return;
-        }
-        const id = ++nextId;
-        worker.postMessage({ id, action, payload });
-        pending.set(id, { resolve, reject });
-      });
-    }
-
-    return { client: { dispatch }, initialSnapshot: await dispatch('INIT') };
+    const client = connectOpsWorker(worker);
+    return { client, initialSnapshot: await client.dispatch('INIT') };
   } catch {
     worker?.terminate();
-    const engine = createOpsEngine();
-    const client = { async dispatch(action, payload) { return structuredClone(engine.dispatch(action, payload)); } };
+    const client = connectOpsWorker(createInlineOpsWorker(workerCode));
     return { client, initialSnapshot: await client.dispatch('INIT') };
   } finally {
     if (workerURL) URL.revokeObjectURL(workerURL);
@@ -121,10 +188,35 @@ async function main() {
   const loadStartedAt = performance.now();
   const workerPayload = byId('opsWorkerJS');
   const workerCode = workerPayload.textContent;
+  workerPayload.textContent = '';
   workerPayload.remove();
   const opsBoot = filmMode ? null : createOpsEngineClient(workerCode);
   // The boot promise is awaited during UI setup after decoding and assembling the world.
   void opsBoot?.catch(() => {});
+  const decoderBootPromise = Promise.all([
+    bytesAsync('dracoJS'),
+    bytesAsync('dracoWASM'),
+  ]).then(([jsBuf, wasmBuf]) => {
+    const decoderURLs = [jsBuf, wasmBuf].map((buf, i) =>
+      URL.createObjectURL(new Blob([buf], { type: i ? 'application/wasm' : 'text/javascript' })),
+    );
+    const draco = new DRACOLoader()
+      .setDecoderPath({ js: decoderURLs[0], wasm: decoderURLs[1] })
+      .setWorkerLimit(Math.min(4, navigator.hardwareConcurrency || 4));
+    return { draco, decoderURLs };
+  });
+  const modelBytesPromise = bytesAsync('modelbytes');
+  const carBytesPromise = filmMode ? bytesAsync('carbytes') : null;
+  const heroPromise = filmMode
+    ? Promise.all([decoderBootPromise, carBytesPromise]).then(([{ draco }, carBuf]) =>
+        new GLTFLoader().setDRACOLoader(draco).parseAsync(carBuf, ''),
+      )
+    : null;
+  const modelPromise = Promise.all([decoderBootPromise, modelBytesPromise]).then(([{ draco }, modelBuf]) =>
+    new GLTFLoader().setDRACOLoader(draco).parseAsync(modelBuf, ''),
+  );
+  void heroPromise?.catch(() => {});
+  void modelPromise.catch(() => {});
   const canvas = byId('canvas');
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -145,6 +237,7 @@ async function main() {
   const camera = new THREE.PerspectiveCamera(42, 1, 0.25, 26000);
   const lookReference = new THREE.Vector3();
   const atmosphere = setupAtmosphere(renderer, scene);
+  if (filmMode) atmosphere.initContext();
   const hemisphere=new THREE.HemisphereLight(0x3b5896, 0x111622, 0.26);
   scene.add(hemisphere);
   const sun = new THREE.DirectionalLight(0xff9254, 1.48);
@@ -216,37 +309,187 @@ async function main() {
   const rim = new THREE.DirectionalLight(0x839bd3, 0.18);
   rim.position.set(620, 410, 970);
   scene.add(rim);
-  const decoderURLs = ['dracoJS', 'dracoWASM'].map((id, i) =>
-    URL.createObjectURL(
-      new Blob([bytes(id)], { type: i ? 'application/wasm' : 'text/javascript' }),
-    ),
-  );
-  const draco = new DRACOLoader()
-    .setDecoderPath({ js: decoderURLs[0], wasm: decoderURLs[1] })
-    .setWorkerLimit(Math.min(4, navigator.hardwareConcurrency || 4));
-  let asset, streetLife;
+  let asset, updateLandmarks, washers, updateColabGI, setRoadLights;
+  let dracoHandle = null;
+  const groundCandidates = [];
+  const walkingGroundRe = /研究范围|地块|用地|步面|步行道|铺装|铺地|花岗|人行道|草坪|低矮地被|台阶|缘石|\b(road|artery|bridge)\b/;
+  const walkingGroundSkipRe = /座凳|种植|花池|树池/;
+  const storefrontGroundRe = /研究范围|地块|用地|步面|步行道|铺装|铺地|花岗|人行道|广场|ground|plaza|sidewalk|site|\b(road|artery)\b/i;
+  const storefrontGroundSkipRe = /座凳|种植|花池|树池|屋面|桥面|高架|roof/i;
   try {
-    const heroPromise = new GLTFLoader().setDRACOLoader(draco).parseAsync(bytes('carbytes'), '');
-    const compression = byId('modelbytes').dataset.compression;
-    const packedModel = new Blob([bytes('modelbytes')]);
-    const modelStream = compression ? packedModel.stream().pipeThrough(new DecompressionStream(compression)) : packedModel.stream();
-    asset = await new GLTFLoader().setDRACOLoader(draco).parseAsync(await new Response(modelStream).arrayBuffer(), '');
+    dracoHandle = await decoderBootPromise;
+    asset = await modelPromise;
+    if (filmMode) await heroPromise;
     asset.scene.updateMatrixWorld(true);
-    var updateLandmarks = addLandmarkFinishes(THREE, asset, scene);
+    hideOfflineTraffic(asset.scene);
+    updateLandmarks = addLandmarkFinishes(THREE, asset, scene);
     addSouthFinishes(asset);
-    var washers = addBankLighting(THREE, asset, scene);
-    var updateColabGI = applyColabUpgrade(THREE, asset, scene);
+    washers = addBankLighting(THREE, asset, scene);
+    updateColabGI = applyColabUpgrade(THREE, asset, scene);
     // Keep Colab_GI_Carrier hidden before batching so its 3 unused carrier meshes/textures are not rendered.
     const giCarrier = asset.scene.getObjectByName('Colab_GI_Carrier');
     if (giCarrier) giCarrier.traverse((c) => { c.visible = false; });
-    var setRoadLights = addRoads(THREE, asset, scene);
+    setRoadLights = addRoads(THREE, asset, scene);
     addBlocks(THREE, asset, scene);
-    var setTreeLights = addPlants(THREE, scene, asset);
-    // Static objects sharing a finish can be submitted as one draw call. Keep multi-material geometry and instances intact.
-    streetLife = await makeStreetLife(scene, bytes, asset, heroPromise);
+    asset.scene.traverseVisible((o) => {
+      if (!o.isMesh || o.isInstancedMesh || !o.geometry?.attributes?.position) return;
+      const mats = [o.material].flat();
+      const label = [o.name, o.parent?.name, ...mats.map((m) => m?.name || '')].join(' ');
+      const isWalkingGround = !walkingGroundSkipRe.test(label) && walkingGroundRe.test(label);
+      const isPavement = mats.some((m) => m?.userData?.pavementReceiver);
+      const isStorefrontGround = (isPavement || storefrontGroundRe.test(label)) && !storefrontGroundSkipRe.test(label);
+      if (isWalkingGround || isStorefrontGround) {
+        groundCandidates.push({
+          mesh: o,
+          matrixWorld: o.matrixWorld.clone(),
+          isWalkingGround,
+          isStorefrontGround,
+        });
+      }
+    });
+    prepareStorefrontGlb?.(asset.scene);
   } finally {
-    draco.dispose();
-    decoderURLs.forEach((u) => URL.revokeObjectURL(u));
+    if (dracoHandle) {
+      dracoHandle.draco.dispose();
+      dracoHandle.decoderURLs.forEach((u) => URL.revokeObjectURL(u));
+      dracoHandle = null;
+    }
+    if (filmMode) releaseDracoCache();
+  }
+  let groundEntries = null;
+  function ensureGroundEntries() {
+    if (groundEntries) return groundEntries;
+    groundEntries = [];
+    const box = new THREE.Box3();
+    for (const item of groundCandidates) {
+      if (!item.isStorefrontGround) continue;
+      const g = item.mesh.geometry;
+      if (!g.boundingBox) g.computeBoundingBox();
+      box.copy(g.boundingBox).applyMatrix4(item.matrixWorld);
+      if (box.min.y > 3.5 || box.max.y < -3.0) continue;
+      groundEntries.push({
+        mesh: item.mesh,
+        matrixWorld: item.matrixWorld,
+        minX: box.min.x - 0.05,
+        maxX: box.max.x + 0.05,
+        minZ: box.min.z - 0.05,
+        maxZ: box.max.z + 0.05,
+        cells: null,
+        wideTris: null,
+      });
+    }
+    return groundEntries;
+  }
+  function buildGroundMeshGrid(entry) {
+    const { mesh, matrixWorld } = entry;
+    const { index, attributes: { position } } = mesh.geometry;
+    const count = index ? index.count : position.count;
+    const e = matrixWorld.elements;
+    const cells = new Map();
+    const wideTris = [];
+    for (let i = 0; i < count; i += 3) {
+      const i0 = index ? index.getX(i) : i;
+      const i1 = index ? index.getX(i + 1) : i + 1;
+      const i2 = index ? index.getX(i + 2) : i + 2;
+      const lx0 = position.getX(i0), ly0 = position.getY(i0), lz0 = position.getZ(i0);
+      const lx1 = position.getX(i1), ly1 = position.getY(i1), lz1 = position.getZ(i1);
+      const lx2 = position.getX(i2), ly2 = position.getY(i2), lz2 = position.getZ(i2);
+      const ax = e[0] * lx0 + e[4] * ly0 + e[8] * lz0 + e[12];
+      const ay = e[1] * lx0 + e[5] * ly0 + e[9] * lz0 + e[13];
+      const az = e[2] * lx0 + e[6] * ly0 + e[10] * lz0 + e[14];
+      const bx = e[0] * lx1 + e[4] * ly1 + e[8] * lz1 + e[12];
+      const by = e[1] * lx1 + e[5] * ly1 + e[9] * lz1 + e[13];
+      const bz = e[2] * lx1 + e[6] * ly1 + e[10] * lz1 + e[14];
+      const cx = e[0] * lx2 + e[4] * ly2 + e[8] * lz2 + e[12];
+      const cy = e[1] * lx2 + e[5] * ly2 + e[9] * lz2 + e[13];
+      const cz = e[2] * lx2 + e[6] * ly2 + e[10] * lz2 + e[14];
+      if (Math.max(ay, by, cy) < -3.0 || Math.min(ay, by, cy) > 3.5) continue;
+      const gx0 = Math.floor(Math.min(ax, bx, cx) / 24);
+      const gx1 = Math.floor(Math.max(ax, bx, cx) / 24);
+      const gz0 = Math.floor(Math.min(az, bz, cz) / 24);
+      const gz1 = Math.floor(Math.max(az, bz, cz) / 24);
+      if ((gx1 - gx0 + 1) * (gz1 - gz0 + 1) > 64) {
+        wideTris.push(i);
+        continue;
+      }
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const key = (gx + 2048) * 4096 + (gz + 2048);
+          let bucket = cells.get(key);
+          if (!bucket) {
+            bucket = [];
+            cells.set(key, bucket);
+          }
+          bucket.push(i);
+        }
+      }
+    }
+    entry.cells = cells;
+    entry.wideTris = wideTris;
+  }
+  function sampleGlbGroundY(x, z, fallbackY = 0.82) {
+    const entries = ensureGroundEntries();
+    let bestY = -Infinity;
+    const gx = Math.floor(x / 24);
+    const gz = Math.floor(z / 24);
+    const cellKey = (gx + 2048) * 4096 + (gz + 2048);
+    function testTriList(mesh, matrixWorld, triStarts, isAll) {
+      const { index, attributes: { position } } = mesh.geometry;
+      const e = matrixWorld.elements;
+      const len = isAll ? (index ? index.count : position.count) : triStarts.length;
+      const step = isAll ? 3 : 1;
+      for (let k = 0; k < len; k += step) {
+        const i = isAll ? k : triStarts[k];
+        const i0 = index ? index.getX(i) : i;
+        const i1 = index ? index.getX(i + 1) : i + 1;
+        const i2 = index ? index.getX(i + 2) : i + 2;
+        const lx0 = position.getX(i0), ly0 = position.getY(i0), lz0 = position.getZ(i0);
+        const lx1 = position.getX(i1), ly1 = position.getY(i1), lz1 = position.getZ(i1);
+        const lx2 = position.getX(i2), ly2 = position.getY(i2), lz2 = position.getZ(i2);
+        const ax = e[0] * lx0 + e[4] * ly0 + e[8] * lz0 + e[12];
+        const az = e[2] * lx0 + e[6] * ly0 + e[10] * lz0 + e[14];
+        const bx = e[0] * lx1 + e[4] * ly1 + e[8] * lz1 + e[12];
+        const bz = e[2] * lx1 + e[6] * ly1 + e[10] * lz1 + e[14];
+        const cx = e[0] * lx2 + e[4] * ly2 + e[8] * lz2 + e[12];
+        const cz = e[2] * lx2 + e[6] * ly2 + e[10] * lz2 + e[14];
+        if (Math.max(ax, bx, cx) < x || Math.min(ax, bx, cx) > x ||
+            Math.max(az, bz, cz) < z || Math.min(az, bz, cz) > z) continue;
+        const abx = bx - ax, abz = bz - az;
+        const acx = cx - ax, acz = cz - az;
+        const det = abx * acz - abz * acx;
+        if (Math.abs(det) < 1e-8) continue;
+        const apx = x - ax, apz = z - az;
+        const invDet = 1 / det;
+        const u = (apx * acz - apz * acx) * invDet;
+        if (u < -1e-5 || u > 1 + 1e-5) continue;
+        const v = (abx * apz - abz * apx) * invDet;
+        if (v < -1e-5 || u + v > 1 + 1e-5) continue;
+        const ay = e[1] * lx0 + e[5] * ly0 + e[9] * lz0 + e[13];
+        const by = e[1] * lx1 + e[5] * ly1 + e[9] * lz1 + e[13];
+        const cy = e[1] * lx2 + e[5] * ly2 + e[9] * lz2 + e[13];
+        const aby = by - ay, acy = cy - ay;
+        const nx = aby * acz - abz * acy;
+        const ny = det;
+        const nz = abx * acy - aby * acx;
+        if (ny * ny < 0.4225 * (nx * nx + ny * ny + nz * nz)) continue;
+        const y = ay + u * aby + v * acy;
+        if (y >= -3.0 && y <= 3.5 && y > bestY) bestY = y;
+      }
+    }
+    for (const entry of entries) {
+      if (x < entry.minX || x > entry.maxX || z < entry.minZ || z > entry.maxZ) continue;
+      const { index, attributes: { position } } = entry.mesh.geometry;
+      const triCount = (index ? index.count : position.count) / 3;
+      if (triCount <= 256) {
+        testTriList(entry.mesh, entry.matrixWorld, null, true);
+      } else {
+        if (!entry.cells) buildGroundMeshGrid(entry);
+        const bucket = entry.cells.get(cellKey);
+        if (bucket) testTriList(entry.mesh, entry.matrixWorld, bucket, false);
+        if (entry.wideTris.length) testTriList(entry.mesh, entry.matrixWorld, entry.wideTris, false);
+      }
+    }
+    return Number.isFinite(bestY) ? bestY : fallbackY;
   }
   let streetTime = 0,
     liveClock = performance.now();
@@ -501,6 +744,18 @@ async function main() {
     o.receiveShadow = true;
   }
   renderer.shadowMap.needsUpdate = true;
+  // Free redundant CPU vertex attributes on asset.scene geometries kept only for picking/grounding.
+  {
+    const activeGeometries = new Set();
+    scene.traverse((o) => { if (o.isMesh && o.geometry) activeGeometries.add(o.geometry); });
+    asset.scene.traverse((o) => {
+      if (!o.isMesh || !o.geometry || activeGeometries.has(o.geometry)) return;
+      const attrs = o.geometry.attributes;
+      for (const name of Object.keys(attrs)) {
+        if (name !== 'position') o.geometry.deleteAttribute(name);
+      }
+    });
+  }
   let selected = 'north',
     lastLabel = '',
     playStart = null,
@@ -512,38 +767,182 @@ async function main() {
   const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const prepared = new Set();
   const microMeshes = [];
-  scene.updateMatrixWorld(true);
-  scene.traverse(object => {
-    if (!object.isMesh) return;
-    if (object.userData.detailTier === 'micro') {
-      const source = object.isInstancedMesh ? object : object.geometry;
-      if (!source.boundingSphere) source.computeBoundingSphere();
-      const sphere = source.boundingSphere.clone().applyMatrix4(object.matrixWorld);
-      microMeshes.push({ object, sphere, visible: object.visible });
-    }
-    for (const material of [object.material].flat()) {
-      if (prepared.has(material)) continue;
-      prepared.add(material);
-      for (const map of [material.map, material.roughnessMap, material.normalMap, material.bumpMap, material.emissiveMap, material.aoMap, material.lightMap]) {
-        if (map?.isTexture && !map.isRenderTargetTexture) map.anisotropy = maxAnisotropy;
+  function prepareSceneObject(root, { trackMicro = false } = {}) {
+    if (!root) return;
+    root.traverse((object) => {
+      if (!object.isMesh) return;
+      if (trackMicro && object.userData.detailTier === 'micro') {
+        const source = object.isInstancedMesh ? object : object.geometry;
+        if (!source.boundingSphere) source.computeBoundingSphere();
+        const sphere = source.boundingSphere.clone().applyMatrix4(object.matrixWorld);
+        microMeshes.push({ object, sphere, visible: object.visible });
       }
-      atmosphere.bind(material);
-    }
+      for (const material of [object.material].flat()) {
+        if (!material || prepared.has(material)) continue;
+        prepared.add(material);
+        for (const map of [material.map, material.roughnessMap, material.normalMap, material.bumpMap, material.emissiveMap, material.aoMap, material.lightMap]) {
+          if (map?.isTexture && !map.isRenderTargetTexture) map.anisotropy = maxAnisotropy;
+        }
+        atmosphere.bind(material);
+      }
+    });
+  }
+  prepareEntranceProbes(scene);
+  const streetLife = await makeStreetLife(scene, bytesAsync, asset, heroPromise, {
+    lazyDetail: !filmMode,
+    groundCandidates,
+    onHydrated(added) {
+      for (const obj of added) prepareSceneObject(obj);
+      dirty = true;
+    },
   });
-  atmosphere.setEntrance(captureEntrance(THREE, renderer, scene));
-  const wet = createWetReflections(THREE, scene, renderer, filmMode);
-  const weather=createWeather(scene,washers,rainCoverUniforms(THREE,scene));
-  const rainCover=[];
-  {
-    scene.traverse((o)=>{
-      if(!o.isMesh || !o.visible || o.userData.detailTier!=='macro') return;
-      const ms=[o.material].flat();
-      if(ms.every((m)=>m.blending===THREE.AdditiveBlending)) return;
+  scene.updateMatrixWorld(true);
+  prepareSceneObject(scene, { trackMicro: true });
+  const weather = createWeather(scene, washers, rainCoverUniforms(THREE, scene));
+  const rainCover = [];
+  let rainCoverCollected = false, weatherCoverReady = false;
+  function ensureRainCoverList() {
+    if (rainCoverCollected) return rainCover;
+    rainCoverCollected = true;
+    scene.traverse((o) => {
+      if (!o.isMesh || !o.visible || o.userData.detailTier !== 'macro') return;
+      const ms = [o.material].flat();
+      if (ms.every((m) => m.blending === THREE.AdditiveBlending)) return;
       // Tree canopies would leave blotchy dry patches; only built roofs, arcades and canopies shelter.
-      if(ms.every((m)=>/树|叶|tree|leaf|foliage|灌木|plant/i.test(m.name||''))) return;
+      if (ms.every((m) => /树|叶|tree|leaf|foliage|灌木|plant/i.test(m.name || ''))) return;
       rainCover.push(o);
     });
-    weather.setCoverage(renderer,rainCover);
+    return rainCover;
+  }
+  function ensureWeatherCover() {
+    if (weatherCoverReady) return;
+    weatherCoverReady = true;
+    ensureRainCoverList();
+    weather.setCoverage(renderer, rainCover);
+    dirty = true;
+  }
+  const guideObstructors = [];
+  {
+    const box = new THREE.Box3();
+    const skipName = /树|叶|tree|leaf|foliage|灌木|plant|car|auto|ferrari|sedan|wheel|person|walker|pedestrian|ground|road|curb|floor|plaza|water|puddle|wet/i;
+    scene.traverse((o) => {
+      if (!o.isMesh || !o.visible || o.isInstancedMesh) return;
+      const ms = [o.material].flat();
+      if (ms.every((m) => m.blending === THREE.AdditiveBlending || m.userData?.pavementReceiver)) return;
+      if (skipName.test(o.name || '') || ms.every((m) => skipName.test(m.name || ''))) return;
+      const g = o.geometry;
+      if (!g.boundingBox) g.computeBoundingBox();
+      box.copy(g.boundingBox).applyMatrix4(o.matrixWorld);
+      if (box.max.y - box.min.y > 1.5) guideObstructors.push(o);
+    });
+  }
+  let contextReady = filmMode;
+  function ensureContext() {
+    if (contextReady) return;
+    contextReady = true;
+    const added = atmosphere.initContext();
+    for (const root of added) {
+      root.traverse((obj) => {
+        if (!obj.isMesh) return;
+        for (const mat of [obj.material].flat()) {
+          for (const tex of [mat?.map, mat?.emissiveMap]) {
+            const img = tex?.image;
+            if (img && img.complete === false && typeof img.addEventListener === 'function') {
+              img.addEventListener('load', () => { dirty = true; }, { once: true });
+            }
+          }
+        }
+      });
+    }
+    dirty = true;
+  }
+  let probesReady = false;
+  function ensureProbes() {
+    if (probesReady) return;
+    probesReady = true;
+    atmosphere.setEntrance(captureEntrance(THREE, renderer, scene, {
+      pmremGenerator: atmosphere.getPMREMGenerator(),
+    }));
+    dirty = true;
+  }
+  let plantsReady = false, setTreeLights = null;
+  function ensurePlants() {
+    if (plantsReady) return;
+    plantsReady = true;
+    const startIndex = scene.children.length;
+    setTreeLights = addPlants(THREE, scene, asset);
+    for (let i = startIndex; i < scene.children.length; i++) {
+      const child = scene.children[i];
+      child.updateMatrixWorld(true);
+      prepareSceneObject(child, { trackMicro: true });
+      if (pickBoundsReady && child.name === '行道树 · 石材树池') {
+        child.traverseVisible(collectPickBounds);
+      }
+    }
+    setTreeLights(atmosphere.night.value);
+    dirty = true;
+  }
+  let storefronts = null;
+  function attachStorefrontsObstructor() {
+    if (!storefronts) return;
+    if (streetGuide) {
+      if (typeof streetGuide.addObstructor === 'function') {
+        streetGuide.addObstructor(storefronts.root);
+      } else if (!guideObstructors.includes(storefronts.root)) {
+        guideObstructors.push(storefronts.root);
+      }
+    } else if (!guideObstructors.includes(storefronts.root)) {
+      guideObstructors.push(storefronts.root);
+    }
+  }
+  function ensureStorefronts() {
+    if (storefronts) return storefronts;
+    storefronts = createStorefronts(THREE, scene, { sampleGroundY: sampleGlbGroundY });
+    prepareSceneObject(storefronts.root);
+    attachStorefrontsObstructor();
+    dirty = true;
+    return storefronts;
+  }
+  let pedestriansReady = !filmMode ? false : streetLife.isPedestriansReady();
+  function ensurePedestrians() {
+    if (pedestriansReady) return;
+    pedestriansReady = true;
+    streetLife.hydratePedestrians();
+    dirty = true;
+  }
+  let heroSyncPromise = null;
+  function ensureHero() {
+    if (heroSyncPromise) return heroSyncPromise;
+    heroSyncPromise = streetLife.hydrateHero().finally(releaseDracoCache);
+    return heroSyncPromise;
+  }
+  let wet = null;
+  function ensureWet() {
+    if (wet) return wet;
+    ensureContext();
+    ensurePlants();
+    ensurePedestrians();
+    wet = createWetReflections(THREE, scene, renderer, filmMode);
+    dirty = true;
+    return wet;
+  }
+  let streetDetailSynced = false;
+  function ensureStreetDetailSync() {
+    if (streetDetailSynced) return;
+    streetDetailSynced = true;
+    ensureContext();
+    ensurePlants();
+    ensureStorefronts();
+    ensurePedestrians();
+    ensureProbes();
+    ensureWeatherCover();
+    ensureWet();
+    ensurePickBounds();
+    void ensureHero();
+  }
+  async function ensureStreetDetail() {
+    ensureStreetDetailSync();
+    await ensureHero();
   }
   const timeControl=transition([2]), weatherControl=transition(weatherPresets.wet);
   const fogColors=[0xa3bfd5,0xb68e8a,0x364665,0x1d2942].map(hex=>new THREE.Color(hex));
@@ -563,7 +962,7 @@ async function main() {
       hemisphere.color.copy(a.hemi).lerp(b.hemi,f);hemisphere.groundColor.copy(a.ground).lerp(b.ground,f);
       hemisphere.intensity=mix(a.skylight,b.skylight,f);rim.intensity=mix(a.rim,b.rim,f);
       setRoadLights(atmosphere.night.value);
-      setTreeLights(atmosphere.night.value);
+      setTreeLights?.(atmosphere.night.value);
       lastTimeKey=key;
     }
     if (key !== lastFogTimeKey) {
@@ -588,6 +987,7 @@ async function main() {
       else {
         weatherKey=button.dataset.weather;
         weatherControl.select(weatherPresets[weatherKey],now);
+        ensureWeatherCover();
         if(selected==='bankReflection'){ lastLabel='';label(selected); }
       }
       for(const option of group.children) option.setAttribute('aria-pressed',String(option===button));
@@ -608,12 +1008,13 @@ async function main() {
       get renderScale() { return composer.renderTarget1.width / renderer.domElement.width; },
       get mode() { return !renderPass.enabled ? 'pointcloud' : scanPass.enabled ? 'sweep' : 'cinema'; },
       loadMs: null,
-      get environment() { return {time:lastTimeKey,night:atmosphere.night.value,wet:wetness,rain:drizzle,density:scene.fog.density,mirror:wet.mix,captures:wet.captures,drops:weather.count,programs:renderer.info.programs.length}; },
+      get environment() { return {time:lastTimeKey,night:atmosphere.night.value,wet:wetness,rain:drizzle,density:scene.fog.density,mirror:wet?.mix ?? 0,captures:wet?.captures ?? 0,drops:weather.count,programs:renderer.info.programs.length}; },
       ao,
       bloom,
       weather,
       // Debug: first sheltering surface above a world point, and the camera pose.
       probeShelter(x, y, z) {
+        ensureRainCoverList();
         const hit = new THREE.Raycaster(new THREE.Vector3(x, y, z), new THREE.Vector3(0, 1, 0)).intersectObjects(rainCover, false)[0];
         return hit ? { y: +hit.point.y.toFixed(2), name: hit.object.name || hit.object.material?.name } : null;
       },
@@ -640,8 +1041,17 @@ async function main() {
     const night=atmosphere.night.value;
     const altitude = camera.position.y;
     const forceFullDetail = filmMode || external;
+    if (!streetDetailSynced && (forceFullDetail || altitude < 180)) {
+      ensureStreetDetailSync();
+    }
     const cloudMode = forceFullDetail ? 'off'
       : pointCloud?.isFullyActive() ? 'direct' : pointCloud?.isSweeping() ? 'sweep' : 'off';
+    if (storefronts) {
+      storefronts.root.visible = cloudMode === 'off' && (forceFullDetail || altitude - 0.8 <= 145);
+      if (storefronts.root.visible) {
+        storefronts.update(now / 1000, camera.position, { maxDist: 320, isFullDetail: forceFullDetail });
+      }
+    }
     for (const { object, sphere, visible } of microMeshes) {
       const nearby = altitude > 50 || sphere.center.distanceToSquared(camera.position) < (260 + sphere.radius) ** 2;
       const show = visible && (forceFullDetail || (altitude < 110 && nearby));
@@ -674,7 +1084,7 @@ async function main() {
       const weatherTime = external || playStart !== null ? streetTime : now / 1000;
       const aerial = altitude > 120 || cloudMode === 'sweep';
       weather.update(weatherTime, aerial ? 0 : drizzle, night, primingWeather && !aerial);
-      wet.update(camera, streetTime, streetLife.vehiclePoses, wetness, drizzle, night, weatherTime);
+      wet?.update(camera, streetTime, streetLife.vehiclePoses, wetness, drizzle, night, weatherTime);
     }
     for (const { id, el, p } of pins) {
       el.hidden = selected !== 'all';
@@ -699,7 +1109,8 @@ async function main() {
         opsVisible = visible;
         opsOverlay.setVisible(visible);
       }
-      opsOverlay.update(now / 1000, innerWidth, innerHeight, streetGuide.isActive());
+      const guide = streetGuide.getProgressState();
+      opsOverlay.update(now / 1000, innerWidth, innerHeight, guide.active || guide.arrived);
     }
     composer.render();
     primingWeather=false;
@@ -757,6 +1168,7 @@ async function main() {
     selected = key;
     label(key);
     byId('jumps').open = false;
+    if (key !== 'all') ensureStreetDetailSync();
     const v = viewports[key];
     const p = pose(key, vec(v.eye), vec(v.aim), v.fov, false);
     if (!animate || reduceMotion) {
@@ -777,7 +1189,7 @@ async function main() {
     }
     transitionToPose(p);
   }
-  function transitionToPose(p) {
+  function transitionToPose(p, duration = 1200) {
     if (reduceMotion) {
       setLivePose(p);
       return;
@@ -787,11 +1199,13 @@ async function main() {
       fromEye: camera.position.clone(),
       fromAim: lookReference.clone(),
       fromFov: camera.fov,
+      duration,
       ...p,
     };
   }
   function render(t) {
     if (!window.modelReady) return;
+    ensureStreetDetailSync();
     const time = THREE.MathUtils.clamp(t, 0, filmDuration);
     streetTime = time;
     const path = filmPose(time);
@@ -841,6 +1255,7 @@ async function main() {
   // Movement is derived from the camera pose. A surface picked on mouse-down exists only for that gesture.
   const picker = new THREE.Raycaster();
   const pickBounds=[], partTransform=new THREE.Matrix4(), extent=new THREE.Vector3();
+  let pickBoundsReady = false;
   function collectPickBounds(o) {
     if(!o.isMesh || [o.material].flat().every(m=>m.transparent)) return;
     if(!o.geometry.boundingBox) o.geometry.computeBoundingBox();
@@ -857,21 +1272,15 @@ async function main() {
       pickBounds.push({box,worldBox,world:partTransform.clone(),inverse:partTransform.clone().invert(),mesh:o});
     }
   }
-  asset.scene.traverseVisible(collectPickBounds);
-  for(const o of others) collectPickBounds(o);
-  for(const name of ['花园路 · 交通设施及地铁入口示意','行道树 · 石材树池']){
-    scene.getObjectByName(name)?.traverseVisible(collectPickBounds);
-  }
-  // Free redundant CPU vertex attributes on asset.scene geometries kept only for picking.
-  const activeGeometries = new Set();
-  scene.traverse((o) => { if (o.isMesh && o.geometry) activeGeometries.add(o.geometry); });
-  asset.scene.traverse((o) => {
-    if (!o.isMesh || !o.geometry || activeGeometries.has(o.geometry)) return;
-    const attrs = o.geometry.attributes;
-    for (const name of Object.keys(attrs)) {
-      if (name !== 'position') o.geometry.deleteAttribute(name);
+  function ensurePickBounds() {
+    if (pickBoundsReady) return;
+    pickBoundsReady = true;
+    asset.scene.traverseVisible(collectPickBounds);
+    for (const o of others) collectPickBounds(o);
+    for (const name of ['花园路 · 交通设施及地铁入口示意', '行道树 · 石材树池']) {
+      scene.getObjectByName(name)?.traverseVisible(collectPickBounds);
     }
-  });
+  }
   const normalMatrix=new THREE.Matrix3();
   const localRay=new THREE.Ray(), pickPoint=new THREE.Vector3(), boxHits=[];
   const precisionMesh=new THREE.Mesh(), hits=[], surfaceNormal=new THREE.Vector3();
@@ -895,6 +1304,7 @@ async function main() {
     return picker.ray;
   }
   function groundHit(x, y) {
+    ensurePickBounds();
     cast(x, y);
     let nearest=Infinity, upward=false;
     function intersect(box,world,inverse,mesh) {
@@ -1232,6 +1642,7 @@ async function main() {
       restore.textContent = v.label || '视角 ' + (i + 1);
       restore.onclick = () => {
         takeOver();
+        if (v.p[1] < 180) ensureStreetDetailSync();
         camera.position.fromArray(v.p);
         camera.quaternion.fromArray(v.q).normalize();
         camera.fov = v.f;
@@ -1273,10 +1684,23 @@ async function main() {
     if (e.key === 'Escape') byId('jumps').open = false;
   });
 
+  if (filmMode) await ensureStreetDetail();
   size();
+  let cloudWarmedUp = false;
+  function warmupPointCloud() {
+    if (cloudWarmedUp || !pointCloud) return;
+    cloudWarmedUp = true;
+    ensureContext();
+    try {
+      pointCloud.warmup(renderer, camera, composer.readBuffer);
+      scanPass.warmup(renderer, composer.writeBuffer, composer.readBuffer, camera);
+    } catch (error) {
+      console.warn('点云预热失败', error);
+    }
+  }
   if (!filmMode) {
     const { client: engineClient, initialSnapshot } = await opsBoot;
-    pointCloud = createPointCloudController(scene, () => scene.children);
+    pointCloud = createPointCloudController(scene, () => scene.children.filter(root => root !== storefronts?.root));
     opsOverlay = createOpsOverlay(scene, camera, {
       labelsLayer: byId('opsLabelsLayer'),
       leaderSvg: byId('opsLeaderSvg'),
@@ -1286,14 +1710,42 @@ async function main() {
     pointCloud.setOverlayRoot(opsOverlay.root);
     streetGuide = createStreetGuide(scene, camera, {
       isDragging: () => Boolean(handling) || selected !== 'free' || playStart !== null,
-      setExternalPose: (eye, aim, fov) => setLivePose({ eye, aim, fov }),
+      setPose(eye, aim, fov, { smooth = false } = {}) {
+        if (smooth) transitionToPose({ eye, aim, fov }, 650);
+        else setLivePose({ eye, aim, fov });
+      },
       releaseControl: () => { dirty = true; },
-    });
+    }, { obstructors: guideObstructors });
+    attachStorefrontsObstructor();
+    const renderModeBtn = byId('opsRenderModeBtn');
+    if (renderModeBtn) {
+      renderModeBtn.addEventListener('pointerenter', warmupPointCloud, { once: true, passive: true });
+      renderModeBtn.addEventListener('focus', warmupPointCloud, { once: true, passive: true });
+    }
+    let highlightedRoute, highlightedLabel;
+    function highlightRoute(route, label, visualPoints, destinationId) {
+      highlightedRoute = route;
+      highlightedLabel = label;
+      opsOverlay.setHighlightedRoute(route, destinationId ? { destinationId, text: label } : label, visualPoints);
+      dirty = true;
+    }
+    function resolveGuideOptions(route, options) {
+      const label = options.targetLabel ?? options.label ?? (route === highlightedRoute ? highlightedLabel : null);
+      const targetStoreId = options.targetStoreId ?? route?.targetStoreId ?? label?.destinationId ??
+        STORES.find(store => label === store.shortName || label === store.name)?.id;
+      return {
+        ...options,
+        targetStoreId,
+        targetLabel: label ?? STORES.find(store => store.id === targetStoreId)?.shortName ?? null,
+        targetFacade: options.targetFacade ?? (targetStoreId ? getStorePose(targetStoreId) : null),
+      };
+    }
     opsController = createOpsController({
       engineClient,
       hooks: {
         focusWorldPoint({ x, y, z, radius, name, kind }) {
           takeOver();
+          ensureStreetDetailSync();
           const span = radius * (kind === 'route' ? 1.7 : 1);
           setLivePose({
             eye: new THREE.Vector3(x + span * 0.9, y + span * 1.25, z + span * 0.8),
@@ -1319,6 +1771,7 @@ async function main() {
             for (const button of document.querySelectorAll('.env-group button[data-weather]')) {
               button.setAttribute('aria-pressed', String(button.dataset.weather === weatherKey));
             }
+            if (initialized && camera.position.y < 180) ensureWeatherCover();
             if (selected === 'bankReflection') { lastLabel = ''; label(selected); }
           }
           if (external) {
@@ -1327,7 +1780,13 @@ async function main() {
           }
           dirty = true;
         },
-        setPointCloudMode: (enabled) => pointCloud.setEnabled(enabled),
+        setPointCloudMode(enabled) {
+          if (enabled) {
+            ensureContext();
+            warmupPointCloud();
+          }
+          pointCloud.setEnabled(enabled);
+        },
         setForceCinema: (flag) => pointCloud.setForceCinema(flag),
         isPointCloudEffectivelyActive: () => pointCloud.isEffectivelyActive(),
         syncOverlay(payload) {
@@ -1337,6 +1796,7 @@ async function main() {
           dirty = true;
         },
         setSwapShowcase(showcase, active, frameCamera) {
+          if (active) ensureContext();
           opsOverlay.setSwapShowcase(showcase, active);
           if (frameCamera && active && !handling) {
             takeOver();
@@ -1348,19 +1808,61 @@ async function main() {
           }
           dirty = true;
         },
-        setHighlightedRoute: (route, label) => opsOverlay.setHighlightedRoute(route, label),
-        startGuide(route, options) {
+        setHighlightedRoute: highlightRoute,
+        startGuide(route, options = {}) {
           takeOver();
-          return streetGuide.startRoute(route, options);
+          ensureStreetDetailSync();
+          const guideOptions = resolveGuideOptions(route, options);
+          const visualPoints = options.visualPoints ?? buildVisualGuidePoints(route, guideOptions);
+          storefronts.setActiveStore(guideOptions.targetStoreId ?? null);
+          highlightRoute(route, guideOptions.targetLabel, visualPoints, guideOptions.targetStoreId);
+          return streetGuide.startRoute(route, {
+            ...guideOptions,
+            visualPoints,
+            rerouteVisualPoints: options.rerouteVisualPoints ?? buildVisualGuidePoints,
+          });
         },
-        rerouteGuide: (route) => streetGuide.updateRouteFromCurrentPos(route),
-        stopGuide: () => streetGuide.stop(),
+        rerouteGuide(route, options = {}) {
+          ensureStreetDetailSync();
+          const guideOptions = resolveGuideOptions(route, {
+            startNodeId: streetGuide.getProgressState().currentNodeId,
+            ...options,
+          });
+          if (!streetGuide.updateRouteFromCurrentPos(route, guideOptions)) return false;
+          storefronts.setActiveStore(guideOptions.targetStoreId ?? null);
+          highlightRoute(route, guideOptions.targetLabel, streetGuide.getVisualPoints(), guideOptions.targetStoreId);
+          return true;
+        },
+        stopGuide() {
+          streetGuide.stop();
+          storefronts?.setActiveStore(null);
+          highlightRoute(null);
+        },
+        setGuideSpeed: (mult) => streetGuide.setSpeedMultiplier(mult),
+        setActiveStore(storeId) {
+          ensureStreetDetailSync();
+          storefronts.setActiveStore(storeId ?? null);
+          dirty = true;
+        },
         getGuideState: () => streetGuide.getProgressState(),
         setGuidePaused: (flag) => streetGuide.setPaused(flag),
+        toggleGuidePause() {
+          streetGuide.setPaused(!streetGuide.getProgressState().paused);
+          return streetGuide.getProgressState().paused;
+        },
       },
     });
     await opsController.init(initialSnapshot);
   }
+  window.addEventListener('pagehide', ({ persisted }) => {
+    if (persisted) return;
+    releaseDracoCache();
+    opsController?.dispose();
+    streetGuide?.dispose();
+    storefronts?.dispose?.();
+    opsOverlay?.dispose();
+    pointCloud?.dispose();
+  });
   for (const k of Object.keys(viewports)) byId(k).onclick = () => preset(k);
 
   byId('play').onclick = () => {
@@ -1368,6 +1870,7 @@ async function main() {
       stop();
       return;
     }
+    ensureStreetDetailSync();
     move = null;
     external = false;
     playStart = performance.now();
@@ -1441,7 +1944,7 @@ async function main() {
       return;
     }
     if (move) {
-      const t = THREE.MathUtils.clamp((now - move.start) / 1200, 0, 1);
+      const t = THREE.MathUtils.clamp((now - move.start) / move.duration, 0, 1);
       const s = t * t * (3 - 2 * t);
       transitionPose.eye.lerpVectors(move.fromEye, move.eye, s);
       transitionPose.aim.lerpVectors(move.fromAim, move.aim, s);
@@ -1473,10 +1976,14 @@ async function main() {
     }
   }
   draw();
-  await new Promise((done) =>
-    requestAnimationFrame(() => requestAnimationFrame(done)),
-  );
-  draw();
+  if (filmMode) {
+    await new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done)),
+    );
+    draw();
+  } else {
+    await new Promise((done) => requestAnimationFrame(done));
+  }
   byId('loading').hidden = true;
   window.renderFilm = (t) => {
     aoTarget = fullAO;
@@ -1486,6 +1993,7 @@ async function main() {
     render(t);
   };
   window.renderStill = (key, seconds = 0) => {
+    ensureStreetDetailSync();
     preset(key, false);
     external = true;
     aoTarget = fullAO;
@@ -1507,28 +2015,54 @@ async function main() {
   window.modelReady = true;
   if (filmMode) window.renderFilm(0);
   else {
+    let heroWaiting = false, heroFinished = false, idleScheduled = false;
     const warmups = [
+      () => { ensureContext(); return true; },
+      () => { ensurePlants(); ensureStorefronts(); return true; },
+      () => { ensurePedestrians(); return true; },
+      () => { ensureProbes(); return true; },
+      () => { ensureWeatherCover(); return true; },
+      () => { ensurePickBounds(); return true; },
       () => {
-        pointCloud.warmup(renderer, camera, composer.readBuffer);
-        scanPass.warmup(renderer, composer.writeBuffer, composer.readBuffer, camera);
-        return true;
+        if (heroFinished) return true;
+        if (!heroWaiting) {
+          heroWaiting = true;
+          ensureHero().finally(() => {
+            heroFinished = true;
+            if (!idleScheduled && warmups.length) {
+              idleScheduled = true;
+              idle(warmNext);
+            }
+          });
+        }
+        return false;
       },
+      () => { ensureWet(); return true; },
       () => atmosphere.warmupMaps(1),
-      () => { wet.warmup(); return true; },
+      () => { ensureWet().warmup(); return true; },
     ];
     const idle = globalThis.requestIdleCallback
-      ? callback => requestIdleCallback(callback, { timeout: 1000 })
-      : callback => setTimeout(callback, 50);
+      ? callback => requestIdleCallback(callback, { timeout: 350 })
+      : callback => setTimeout(callback, 16);
     function warmNext() {
+      idleScheduled = false;
       try {
-        if (warmups[0]()) warmups.shift();
+        if (warmups[0]()) {
+          warmups.shift();
+        } else if (heroWaiting && !heroFinished) {
+          return;
+        }
       } catch (error) {
         warmups.shift();
         console.warn('漫游预热失败', error);
       }
-      if (warmups.length) idle(warmNext);
+      if (warmups.length) {
+        idleScheduled = true;
+        idle(warmNext);
+      }
     }
-    idle(warmNext);
+    idleScheduled = true;
+    setTimeout(() => { if (!idleScheduled) return; warmNext(); }, 0);
   }
   requestAnimationFrame(animate);
 }

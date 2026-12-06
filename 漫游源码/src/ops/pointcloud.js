@@ -443,12 +443,15 @@ export function createPointCloudController(scene, getWorldVisualRoots) {
   };
   const surface = surfaceMaterial(uniforms);
   const viewport = new THREE.Vector4();
-  let city, points, overlayRoot, disposed = false;
+  let city, points, overlayRoot, disposed = false, warmedUp = false;
   let enabled = false, forceCinema = false, target = 0, effectiveMix = 0;
   let elapsed = SCAN_SECONDS, fromMix = 0, lastTime, particleScale = 1;
 
   function ensureBuilt() {
     if (city || disposed) return;
+    uniforms.uFringeRoadGlow.value = scene.userData.fringeRoadGlow ?? null;
+    uniforms.uHasRoadGlow.value = Number(Boolean(scene.userData.fringeRoadGlow));
+    uniforms.uFringeRadius.value = scene.userData.fringeRadius ?? 2350;
     scene.updateMatrixWorld(true);
     city = buildCityProxy(getWorldVisualRoots(), surface);
     points = buildParticles(uniforms);
@@ -518,8 +521,12 @@ export function createPointCloudController(scene, getWorldVisualRoots) {
     },
 
     warmup(renderer, camera, targetBuffer) {
+      if (warmedUp || disposed) return;
       ensureBuilt();
-      if (!disposed && renderer && camera) this.renderCloud(renderer, camera, targetBuffer, true);
+      if (!disposed && renderer && camera) {
+        warmedUp = true;
+        this.renderCloud(renderer, camera, targetBuffer, true);
+      }
     },
 
     renderCloud(renderer, camera, targetBuffer, precompile = false) {
@@ -561,6 +568,7 @@ export function createPointCloudController(scene, getWorldVisualRoots) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      warmedUp = false;
       enabled = false;
       target = effectiveMix = 0;
       elapsed = SCAN_SECONDS;

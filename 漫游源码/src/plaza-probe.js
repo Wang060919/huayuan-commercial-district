@@ -1,29 +1,37 @@
 // Capture what a glossy surface sees at the entrance and Guomao street corner. Reflected shop lights
 // and LED panels are prefiltered once; the moving camera samples the resulting reflection without a second draw.
-function bakePointProbe(T, renderer, scene, subjects, position) {
+const FAR_OR_FRINGE_RE = /^(?:远城区|研究区外|范围外)/;
+
+function bakePointProbe(T, renderer, scene, subjects, position, extraHidden, pmremGenerator) {
   const raw = new T.WebGLCubeRenderTarget(128, { type: T.HalfFloatType, generateMipmaps: false });
-  const camera = new T.CubeCamera(0.22, 12500, raw);
+  const camera = new T.CubeCamera(0.22, 450, raw);
   camera.position.set(position[0], position[1], position[2]);
-  const visibility = subjects.map((o) => o.visible);
+  const hiddenList = [];
+  for (const o of subjects) {
+    if (o.visible) hiddenList.push(o);
+  }
+  for (const o of extraHidden) {
+    if (o.visible && !subjects.includes(o)) hiddenList.push(o);
+  }
+  const prevShadows = renderer.shadowMap.enabled;
+  const ownBaker = !pmremGenerator;
   let filtered, baker;
   try {
-    subjects.forEach((o) => {
-      o.visible = false;
-    });
+    renderer.shadowMap.enabled = false;
+    for (const o of hiddenList) o.visible = false;
     camera.update(renderer, scene);
-    baker = new T.PMREMGenerator(renderer);
+    baker = pmremGenerator ?? new T.PMREMGenerator(renderer);
     filtered = baker.fromCubemap(raw.texture);
   } finally {
-    subjects.forEach((o, i) => {
-      o.visible = visibility[i];
-    });
-    baker?.dispose();
+    for (const o of hiddenList) o.visible = true;
+    renderer.shadowMap.enabled = prevShadows;
+    if (ownBaker) baker?.dispose();
     raw.dispose();
   }
   return filtered;
 }
 
-export function captureEntrance(T, renderer, scene) {
+export function prepareEntranceProbes(scene) {
   const subjects = [], materials = new Set();
   const guomaoSubjects = [], guomaoMaterials = new Set();
   scene.traverse((mesh) => {
@@ -43,10 +51,30 @@ export function captureEntrance(T, renderer, scene) {
       }
     }
   });
+  for (const finish of guomaoMaterials) {
+    finish.userData.guomaoProbe = true;
+    finish.envMapIntensity = 0.92;
+  }
+  for (const finish of materials) {
+    finish.userData.entranceProbe = true;
+    finish.envMapIntensity = /(绯红|暗红)/.test(finish.name) ? 0.82 : 0.69;
+  }
+  return { subjects, materials, guomaoSubjects, guomaoMaterials };
+}
+
+export function captureEntrance(T, renderer, scene, { pmremGenerator = null } = {}) {
+  const { subjects, materials, guomaoSubjects, guomaoMaterials } = prepareEntranceProbes(scene);
+  const extraHidden = [];
+  scene.traverse((o) => {
+    if (!o.visible) return;
+    if (o.userData?.detailTier === 'micro' || FAR_OR_FRINGE_RE.test(o.name || '')) {
+      extraHidden.push(o);
+    }
+  });
 
   let guomaoFiltered = null;
   if (guomaoSubjects.length) {
-    guomaoFiltered = bakePointProbe(T, renderer, scene, guomaoSubjects, [212.0, 2.5, 612.0]);
+    guomaoFiltered = bakePointProbe(T, renderer, scene, guomaoSubjects, [212.0, 2.5, 612.0], extraHidden, pmremGenerator);
     for (const finish of guomaoMaterials) {
       finish.userData.guomaoProbe = true;
       finish.envMap = guomaoFiltered.texture;
@@ -57,7 +85,7 @@ export function captureEntrance(T, renderer, scene) {
 
   let filtered = null;
   if (subjects.length) {
-    filtered = bakePointProbe(T, renderer, scene, subjects, [218.6, 4.8, -737.6]);
+    filtered = bakePointProbe(T, renderer, scene, subjects, [218.6, 4.8, -737.6], extraHidden, pmremGenerator);
     for (const finish of materials) {
       finish.userData.entranceProbe = true;
       finish.envMap = filtered.texture;

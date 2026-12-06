@@ -79,20 +79,29 @@ export function setupAtmosphere(renderer, scene) {
     uniforms.westSun.value.set(-1050,horizon*Math.tan(altitude),-368).normalize();
   }
   bakeScene.add(sky.clone());
-  const generator = new THREE.PMREMGenerator(renderer);
+  let generator = new THREE.PMREMGenerator(renderer);
   const maps = Array(times.length).fill(null);
-  let skyPosition = 2;
+  let skyPosition = 2, probesBaked = false, contextInitialized = false;
+  function getPMREMGenerator() {
+    return (generator ??= new THREE.PMREMGenerator(renderer));
+  }
+  function maybeDisposeGenerator() {
+    if (generator && probesBaked && maps.every(Boolean)) {
+      generator.dispose();
+      generator = null;
+    }
+  }
   function ensureMap(index) {
     if (maps[index]) return;
     const time = times[index];
     setSky(time, time, 0);
     try {
-      maps[index] = generator.fromScene(bakeScene, .026, .1, 12000, { size: 256 }).texture;
+      maps[index] = getPMREMGenerator().fromScene(bakeScene, .026, .1, 12000, { size: 256 }).texture;
     } finally {
       const i = Math.floor(skyPosition);
       setSky(times[i], times[Math.min(i + 1, times.length - 1)], skyPosition - i);
     }
-    if (maps.every(Boolean)) generator.dispose();
+    maybeDisposeGenerator();
   }
   ensureMap(2);
   scene.add(sky);
@@ -103,6 +112,13 @@ export function setupAtmosphere(renderer, scene) {
   const night = {value:1}, emissiveRetail = {value:1}, emissiveFull = {value:1}, fraction = {value:0};
   const base = {value:maps[2]}, next = {value:maps[2]}, localBase = {value:maps[2]}, localNext = {value:maps[2]}, guomaoBase = {value:maps[2]}, guomaoNext = {value:maps[2]};
   let entrance, guomao;
+  function syncProbeUniforms() {
+    const i = Math.floor(skyPosition), j = Math.min(i + 1, 3);
+    localBase.value = entrance && i === 2 ? entrance.texture : maps[i];
+    localNext.value = entrance && j === 2 ? entrance.texture : maps[j];
+    guomaoBase.value = guomao && i >= 1 ? guomao.texture : maps[i];
+    guomaoNext.value = guomao && j >= 1 ? guomao.texture : maps[j];
+  }
   const ibl = `
     #ifdef ENVMAP_TYPE_PMREM
       uniform samplerCube districtBaseEnv,nextDistrictEnv;
@@ -115,17 +131,41 @@ export function setupAtmosphere(renderer, scene) {
     #endif
   `+THREE.ShaderChunk.envmap_physical_pars_fragment.replaceAll('textureLod( envMap,','districtIBL(');
   scene.fog = new THREE.FogExp2(0x364665, 0.00034);
-  addFarCity(THREE, scene);
-  addCityFringe(THREE, scene);
-  return {
+  const api = {
     night, direction: uniforms.westSun.value,
+    getPMREMGenerator,
+    initContext() {
+      if (contextInitialized) return [];
+      contextInitialized = true;
+      const startIndex = scene.children.length;
+      addFarCity(THREE, scene);
+      addCityFringe(THREE, scene);
+      const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      const added = scene.children.slice(startIndex);
+      for (const root of added) {
+        root.traverse((object) => {
+          if (!object.isMesh) return;
+          for (const material of [object.material].flat()) {
+            if (!material) continue;
+            for (const map of [material.map, material.roughnessMap, material.normalMap, material.bumpMap, material.emissiveMap, material.aoMap, material.lightMap]) {
+              if (map?.isTexture && !map.isRenderTargetTexture) map.anisotropy = maxAnisotropy;
+            }
+            api.bind(material);
+          }
+        });
+      }
+      return added;
+    },
     setEntrance(probes) {
       entrance = probes?.entrance ?? probes;
       guomao = probes?.guomao ?? null;
-      if (entrance) localBase.value = entrance.texture;
-      if (guomao) guomaoBase.value = guomao.texture;
+      probesBaked = true;
+      syncProbeUniforms();
+      maybeDisposeGenerator();
     },
     bind(material) {
+      if (!material || material.userData.districtBound) return;
+      material.userData.districtBound = true;
       if (material?.onBeforeCompile && material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) {
         material.userData.hasCustomCompile = true;
       }
@@ -158,14 +198,7 @@ export function setupAtmosphere(renderer, scene) {
       emissiveRetail.value=Math.sqrt(Math.max(0,night.value));
       scene.environmentIntensity=THREE.MathUtils.lerp(a.environment,b.environment,f);
       base.value=maps[i]; next.value=maps[j]; fraction.value=f;
-      if (entrance) {
-        localBase.value=i===2 ? entrance.texture : maps[i];
-        localNext.value=j===2 ? entrance.texture : maps[j];
-      }
-      if (guomao) {
-        guomaoBase.value = i >= 1 ? guomao.texture : maps[i];
-        guomaoNext.value = j >= 1 ? guomao.texture : maps[j];
-      }
+      syncProbeUniforms();
     },
     warmupMaps(limit = Infinity) {
       for (let i = 0; i < maps.length && limit > 0; i++) {
@@ -179,6 +212,7 @@ export function setupAtmosphere(renderer, scene) {
       sky.position.copy(camera.position);
     },
   };
+  return api;
 }
 // Integrate exp(-height/H) along the view ray on top of Three's exponential distance fog.
 function addHeightFog(material,uniforms) {

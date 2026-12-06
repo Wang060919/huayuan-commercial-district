@@ -924,9 +924,14 @@ export class LiveTransactionManager {
       objectiveId,
     });
     const cand = ctx.partyCandidates.get(party.id);
-    const divertedOffers = cand.feasibleOffers
-      .filter((o) => o.storeId !== party.originStoreId)
-      .slice(0, 3);
+    const offeredStores = new Set([party.originStoreId]);
+    const divertedOffers = [];
+    for (const offer of cand.feasibleOffers) {
+      if (offeredStores.has(offer.storeId)) continue;
+      offeredStores.add(offer.storeId);
+      divertedOffers.push(offer);
+      if (divertedOffers.length === 3) break;
+    }
     const originEtaMin = STORE_MAP[party.originStoreId].baseWaitMin;
 
     return {

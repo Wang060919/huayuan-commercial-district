@@ -860,6 +860,37 @@ body.ops-clean .ops-labels { display: none !important; }
 }
 .ops-btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .ops-note { font-size: 11px; color: var(--ops-ink-2); line-height: 1.45; }
+.ops-walk-ctrl-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.ops-walk-ctrl-btn {
+  min-height: 26px;
+  padding: 2px 9px;
+  border: 1px solid var(--ops-border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.84);
+  color: var(--ops-ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ops-walk-ctrl-btn.is-active {
+  background: var(--ops-blue-soft);
+  border-color: var(--ops-blue-border);
+  color: var(--ops-blue);
+}
+.ops-walk-ctrl-btn.is-paused {
+  background: var(--ops-amber-soft);
+  color: var(--ops-amber);
+}
+.ops-walk-ctrl-btn:hover:enabled { border-color: currentColor; }
+.ops-walk-ctrl-btn:disabled { opacity: 0.6; cursor: default; }
+#opsCWalkProgress { background: var(--ops-blue); }
+#opsCWalkProgress.is-arrived { background: var(--ops-green); }
+#opsCWalkPct.is-arrived { color: var(--ops-green); font-weight: 600; }
 
 /* Zone 3: Bottom Slim Timeline Bar */
 .ops-timeline {

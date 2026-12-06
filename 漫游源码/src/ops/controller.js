@@ -14,6 +14,7 @@ import {
 const WEATHER = { clear: '晴朗', wet: '雨后', drizzle: '细雨' };
 const ENV_TIMES = [59400, 65400, 67800, 77400];
 const SPEEDS = [[1, 1], [10, 60], [60, 300]];
+const GUIDE_SPEEDS = [1, 4, 8];
 const STRATEGY_IDS = Object.keys(STRATEGIES);
 const TAB_IDS = ['stores', 'copilot', 'ledger'];
 const ORIGINS = ['S01', 'S11', 'S02', 'A01', 'A02', 'A09', 'A13'];
@@ -59,18 +60,17 @@ const interpolate = (a, b, mix) => a + (b - a) * mix;
  * setPointCloudMode(enabled), setForceCinema(flag), isPointCloudEffectivelyActive()
  * syncOverlay({ snapshot, strategyId, simSec, events, overrides, focusedId })
  * setSwapShowcase(showcaseOrNull, active, frameCamera), setHighlightedRoute(routeOrNull, label)
- * startGuide(route, { label, startNodeId }), rerouteGuide(route), stopGuide()
- * setGuidePaused(flag) is optional. Bridge it to streetGuide.setPaused(flag)
- * to preserve the guide's camera and odometer during reroute confirmation.
- * getGuideState() -> { active, progress, walkedMeters, currentNodeId, currentEdgeId,
+ * startGuide(route, options), rerouteGuide(route, options), stopGuide(), setActiveStore(storeIdOrNull)
+ * Guide options include originStoreId, targetStoreId, startNodeId, targetLabel, speedMultiplier and onArrive.
+ * setGuideSpeed(multiplier), setGuidePaused(flag) or toggleGuidePause()
+ * getGuideState() -> { active, arrived, progress, walkedMeters, currentNodeId, currentEdgeId,
  *                      remainingMeters, edgeProgressM? }
  * progress is 0..1, all distances are meters, and tick(dt) takes real seconds.
- * When setGuidePaused is omitted, rerouteGuide must restart at route.transitPrefix
- * after a stop. When it is supplied, rerouteGuide must preserve walkedMeters.
+ * Reroutes preserve walkedMeters or restart at route.transitPrefix after a stop.
  * main.js owns the legacy camera presets and model dialog. This controller owns
  * the environment preset buttons under #opsEnvPopover.
  */
-export function createOpsController({ engineClient, hooks }) {
+export function createOpsController({ engineClient, hooks = {} }) {
   const lifetime = new AbortController();
   let ui;
   let initPromise;
@@ -102,6 +102,10 @@ export function createOpsController({ engineClient, hooks }) {
   let journeyElapsed = 0;
   let journeyStartSec = 0;
   let guideBaseMeters = 0;
+  let guideSpeedMultiplier = 1;
+  let guidePaused = false;
+  let guideArrived = false;
+  let guideArrivalCallback = null;
   let outdoorLimit = 0;
   let needsAccessible = false;
   let journeyNote = '';
@@ -138,11 +142,11 @@ export function createOpsController({ engineClient, hooks }) {
 
   function updateOverlay() {
     const { strategyId, events, overrides } = snapshot.config;
-    hooks.syncOverlay({ snapshot, strategyId, simSec, events, overrides, focusedId });
+    hooks.syncOverlay?.({ snapshot, strategyId, simSec, events, overrides, focusedId });
   }
 
   function renderCloud() {
-    const visible = cloudDesired && role === 'B' && hooks.isPointCloudEffectivelyActive();
+    const visible = cloudDesired && role === 'B' && Boolean(hooks.isPointCloudEffectivelyActive?.());
     const legendKey = role === 'B' ? (visible ? 'cloud' : 'cinema') : '';
     if (legendKey !== lastLegendKey) {
       ui.opsCloudLegend.hidden = !legendKey;
@@ -183,7 +187,7 @@ export function createOpsController({ engineClient, hooks }) {
     const timeKey = Math.round(simSecToEnvKey(simSec));
     for (const button of nodes(ui.opsEnvPopover, '[data-time]')) pressed(button, Number(button.dataset.time) === timeKey);
     for (const button of nodes(ui.opsEnvPopover, '[data-weather]')) pressed(button, button.dataset.weather === weather);
-    hooks.setEnvTimeAndWeather(simSec, weather);
+    hooks.setEnvTimeAndWeather?.(simSec, weather);
     renderKpis();
     if (drawer === 'stores') renderStores();
     updateOverlay();
@@ -249,7 +253,7 @@ export function createOpsController({ engineClient, hooks }) {
     const { x, z, layer, name } = entity;
     const kind = STORE_MAP[id] ? 'store' : 'anchor';
     focusedId = id;
-    hooks.focusWorldPoint({ x, y: groundYAt(x, z, layer), z, radius: 65, name, kind });
+    hooks.focusWorldPoint?.({ x, y: groundYAt(x, z, layer), z, radius: 65, name, kind });
     updateOverlay();
     return true;
   }
@@ -285,8 +289,12 @@ export function createOpsController({ engineClient, hooks }) {
       ui[`opsRole${id}`].setAttribute('aria-selected', String(role === id));
       ui[`opsPanel${id}`].hidden = role !== id;
     }
-    hooks.setForceCinema(role === 'C');
-    if (role === 'B' && !hooks.getGuideState().active) hooks.stopGuide();
+    hooks.setForceCinema?.(role === 'C');
+    if (role === 'B') {
+      stopJourneyGuide();
+    } else if (party?.status === 'walking' && lockSec > 0 && !guideArrived) {
+      startJourneyGuide(party.transit);
+    }
     renderCloud();
   }
 
@@ -342,7 +350,7 @@ export function createOpsController({ engineClient, hooks }) {
     ui.opsCounterfactualOut.hidden = !counterfactual;
     if (counterfactual) ui.opsCounterfactualOut.innerHTML = counterfactualHtml(counterfactual);
     if (counterfactual && cfWasHidden) ui.opsCounterfactualOut.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    hooks.setSwapShowcase(showcase, true, frameCamera);
+    hooks.setSwapShowcase?.(showcase, true, frameCamera);
     renderCopilot();
   }
 
@@ -351,7 +359,7 @@ export function createOpsController({ engineClient, hooks }) {
     counterfactual = null;
     ui.opsSwapBox.hidden = true;
     ui.opsCounterfactualOut.hidden = true;
-    hooks.setSwapShowcase(null, false);
+    hooks.setSwapShowcase?.(null, false);
     renderCopilot();
   }
 
@@ -462,7 +470,7 @@ export function createOpsController({ engineClient, hooks }) {
     const origin = STORE_MAP[row.originStoreId];
     const target = STORE_MAP[row.targetStoreId];
     if (!target || target.id === origin.id) {
-      hooks.setHighlightedRoute(null);
+      hooks.setHighlightedRoute?.(null);
       selectEntity(origin.id);
       return;
     }
@@ -485,7 +493,7 @@ export function createOpsController({ engineClient, hooks }) {
       : computed;
     const label = `${id} · ${target.shortName}`;
     const points = buildRoutePolyline3D(route);
-    hooks.setHighlightedRoute(route.feasible ? route : null, label);
+    hooks.setHighlightedRoute?.(route.feasible ? route : null, label);
     if (!points.length) {
       selectEntity(target.id);
       return;
@@ -493,7 +501,7 @@ export function createOpsController({ engineClient, hooks }) {
     focusedId = target.id;
     const midpoint = points.find((point) => point.cumDistM >= points.at(-1).cumDistM / 2);
     const { x, y, z } = midpoint;
-    hooks.focusWorldPoint({ x, y, z, radius: 85, name: label, kind: 'route' });
+    hooks.focusWorldPoint?.({ x, y, z, radius: 85, name: label, kind: 'route' });
     updateOverlay();
   }
 
@@ -576,7 +584,7 @@ export function createOpsController({ engineClient, hooks }) {
     setText(ui.opsCPreorderNote,
       `纯模拟 · 无支付 · 仅绑定预留 ID${party.preorder ? ` · ${party.preorder.name}${party.preorder.needsReconfirm ? '（改派后待重新确认）' : ''}` : ''}`);
     setText(ui.opsCPreorderBtn, party.preorder?.needsReconfirm ? '确认新店预点单' : party.preorder ? '撤回模拟预点单' : '模拟预点单');
-    ui.opsCRerouteBtn.disabled = seated || pending || expired;
+    ui.opsCRerouteBtn.disabled = seated || pending || expired || guideArrived;
     ui.opsCPreorderBtn.disabled = seated || pending || expired;
     ui.opsCCheckinBtn.disabled = pending || expired;
     setText(ui.opsCCheckinBtn, seated ? '已模拟核销' : '模拟到店核销入座');
@@ -584,6 +592,7 @@ export function createOpsController({ engineClient, hooks }) {
       setText(ui.opsCLockTimer, party.onTime ? '已核销 · 按时' : '已核销 · 超时');
       setWalk(1);
     }
+    renderGuideControls();
   }
 
   function renderReroute() {
@@ -593,6 +602,76 @@ export function createOpsController({ engineClient, hooks }) {
     ui.opsCRerouteConfirm.innerHTML = `<div>${escapeHtml(message)}</div>
       ${alternative ? `<button type="button" class="ops-mini-btn" data-reroute-choice="alternative">确认改派前往 ${escapeHtml(alternative.storeName)}</button>` : ''}
       ${sameStore ? '<button type="button" class="ops-mini-btn" data-reroute-choice="sameStore">维持原店绕行</button>' : ''}`;
+  }
+
+  function renderGuideControls() {
+    const following = Boolean(guideArrivalCallback && party?.status === 'walking' && !guideArrived);
+    const speed = ui.opsCWalkSpeedBtn;
+    const pause = ui.opsCWalkPauseBtn;
+    speed.disabled = pause.disabled = !following;
+    setText(speed, `跟拍 ${guideSpeedMultiplier}×`);
+    setText(pause, guidePaused ? '继续跟拍' : '暂停跟拍');
+    active(speed, guideSpeedMultiplier !== 1);
+    pause.classList.toggle('is-paused', guidePaused);
+  }
+
+  function setJourneyGuidePaused(paused) {
+    if (guidePaused === paused) return;
+    if (hooks.setGuidePaused) hooks.setGuidePaused(paused);
+    else hooks.toggleGuidePause?.();
+    guidePaused = paused;
+    renderGuideControls();
+  }
+
+  function stopJourneyGuide() {
+    guideArrivalCallback = null;
+    guideSpeedMultiplier = 1;
+    guidePaused = false;
+    hooks.setActiveStore?.(null);
+    hooks.stopGuide?.();
+    hooks.setHighlightedRoute?.(null);
+    if (ui) renderGuideControls();
+  }
+
+  function markGuideArrival() {
+    if (!guideArrivalCallback || guideArrived || party?.status !== 'walking' || lockSec <= 0) return;
+    guideArrived = true;
+    guidePaused = false;
+    setWalk(1, true);
+    const storeName = STORE_MAP[party.targetStoreId]?.name ?? party.offerAccepted.storeName;
+    setText(ui.opsCStatusSub, `已抵达「${storeName}」门口 · 请点击核销入座`);
+    renderJourneyStatus();
+  }
+
+  function startJourneyGuide(transit = null) {
+    const { activeRoute: route, offerAccepted: offer, originStoreId, currentNodeId } = party;
+    const hadGuide = Boolean(guideArrivalCallback);
+    guideSpeedMultiplier = route?.lengthM >= 60 ? 4 : 1;
+    const onArrive = () => {
+      if (guideArrivalCallback === onArrive) markGuideArrival();
+    };
+    guideArrivalCallback = onArrive;
+    const guideOptions = {
+      originStoreId,
+      targetStoreId: offer.storeId,
+      startNodeId: transit?.currentNodeId ?? currentNodeId,
+      targetLabel: STORE_MAP[offer.storeId]?.name ?? offer.storeName,
+      label: offer.storeName,
+      speedMultiplier: guideSpeedMultiplier,
+      onArrive,
+    };
+    hooks.setActiveStore?.(offer.storeId);
+    hooks.setHighlightedRoute?.(route, offer.storeName);
+    if (transit && hadGuide && route?.lengthM > 0 && route.edges?.length && hooks.rerouteGuide &&
+        hooks.rerouteGuide(route, guideOptions) !== false) {
+      hooks.setGuideSpeed?.(guideSpeedMultiplier);
+      setJourneyGuidePaused(false);
+    } else {
+      guideBaseMeters = transit?.walkedMeters ?? 0;
+      guidePaused = false;
+      hooks.startGuide?.(route, guideOptions);
+    }
+    renderGuideControls();
   }
 
   async function commitOffer(offer, networkVersion, transit = null) {
@@ -619,25 +698,14 @@ export function createOpsController({ engineClient, hooks }) {
     journeyStartSec = params.nowSec;
     lockSec = Math.max(0, Math.min(LOCK_HOLD_SEC, accepted.lockDeadlineSec - params.nowSec));
     journeyNote = transit ? '已从在途位置重规划' : '';
-    if (transit && !hooks.setGuidePaused) guideBaseMeters = transit.walkedMeters;
+    guideArrived = false;
     ui.opsCJourneyBox.hidden = false;
     setWalk(0);
     setText(ui.opsCStatusSub, transit ? '已确认在途方案' : '已锁桌并释放原号');
     renderQuotes();
     renderReroute();
     renderJourneyStatus();
-    hooks.setHighlightedRoute(party.activeRoute, accepted.storeName);
-    const guideOptions = { label: accepted.storeName, startNodeId: accepted.nodeId };
-    if (transit) {
-      const rerouted = hooks.rerouteGuide(party.activeRoute);
-      if (rerouted === false) {
-        guideBaseMeters = transit.walkedMeters;
-        hooks.startGuide(party.activeRoute, guideOptions);
-      }
-      hooks.setGuidePaused?.(false);
-    } else if (party.activeRoute.lengthM > 0) {
-      hooks.startGuide(party.activeRoute, { label: accepted.storeName, startNodeId: party.currentNodeId });
-    }
+    if (role === 'C') startJourneyGuide(transit);
     renderJourneyTimer(0);
   }
 
@@ -682,8 +750,8 @@ export function createOpsController({ engineClient, hooks }) {
   }
 
   async function triggerReroute() {
-    if (party?.status !== 'walking' || lockSec <= 0) return;
-    const transit = guideTransit(hooks.getGuideState());
+    if (party?.status !== 'walking' || lockSec <= 0 || guideArrived) return;
+    const transit = guideTransit(hooks.getGuideState?.() ?? {});
     const nowSec = liveNow();
     const { events, overrides } = snapshot.config;
     const env = environment(nowSec);
@@ -701,11 +769,13 @@ export function createOpsController({ engineClient, hooks }) {
     }
     party = result.party;
     updateStock(result.stock);
-    if (hooks.setGuidePaused) hooks.setGuidePaused(true);
-    else hooks.stopGuide();
+    if (guideArrivalCallback) {
+      if (hooks.setGuidePaused || hooks.toggleGuidePause) setJourneyGuidePaused(true);
+      else stopJourneyGuide();
+    }
     const netState = environment(nowSec).netState;
     if (party.activeRoute.edges.some((id) => !isEdgeOpen(EDGE_MAP[id], netState))) {
-      hooks.setHighlightedRoute(null);
+      hooks.setHighlightedRoute?.(null);
     }
     const nextQuote = fitOutdoorLimit(result.quote);
     rerouteOffers = rerouteOptions(nextQuote);
@@ -742,7 +812,8 @@ export function createOpsController({ engineClient, hooks }) {
       return;
     }
     party = result.party;
-    hooks.stopGuide();
+    guideArrived = false;
+    stopJourneyGuide();
     const live = await dispatch('LIVE_GET_STOCK');
     updateStock(live.stock);
     setText(ui.opsCStatusSub, `模拟到店核销 · ${party.onTime ? '25 分钟内入座' : '超时入座'}`);
@@ -754,6 +825,7 @@ export function createOpsController({ engineClient, hooks }) {
     party = quote = rerouteOffers = null;
     lockSec = journeyElapsed = journeyStartSec = guideBaseMeters = 0;
     journeyNote = '';
+    guideArrived = false;
     ui.opsCForm.hidden = false;
     ui.opsCJourneyBox.hidden = true;
     ui.opsCPreorderNote.hidden = true;
@@ -761,15 +833,27 @@ export function createOpsController({ engineClient, hooks }) {
     setText(ui.opsCStatusSub, '模拟取号 → 报价锁桌 → 3D 街面跟拍 → 核销');
     renderQuotes();
     renderReroute();
-    hooks.stopGuide();
-    hooks.setHighlightedRoute(null);
+    stopJourneyGuide();
     updateStock(stock);
   }
 
-  function setWalk(rate) {
-    const width = `${Math.round(Math.min(1, Math.max(0, rate)) * 100)}%`;
-    if (ui.opsCWalkProgress.style.width !== width) ui.opsCWalkProgress.style.width = width;
-    setText(ui.opsCWalkPct, width);
+  function setWalk(rate, arrived = false) {
+    const progress = Math.round(Math.min(1, Math.max(0, rate)) * 100);
+    const width = `${progress}%`;
+    const label = arrived ? `${width} · 已抵达门店门口` : width;
+    const bar = ui.opsCWalkProgress;
+    if (bar.style.width !== width) {
+      bar.style.width = width;
+      bar.setAttribute('aria-valuenow', String(progress));
+    }
+    const wasArrived = bar.classList.contains('is-arrived');
+    if (wasArrived !== arrived) {
+      bar.classList.toggle('is-arrived', arrived);
+      ui.opsCWalkPct.classList.toggle('is-arrived', arrived);
+      if (arrived) bar.setAttribute('aria-valuetext', label);
+      else bar.removeAttribute('aria-valuetext');
+    }
+    setText(ui.opsCWalkPct, label);
   }
 
   function renderJourneyTimer(dt) {
@@ -782,15 +866,16 @@ export function createOpsController({ engineClient, hooks }) {
     const seconds = Math.ceil(lockSec);
     const timer = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
     setText(ui.opsCLockTimer, seconds ? `锁桌剩 ${timer}` : '锁桌已到期');
-    const guide = hooks.getGuideState();
-    if (party.status === 'walking') {
-      setWalk(offer.route.lengthM ? guide.progress : 1);
-    }
     if (justExpired) {
-      hooks.stopGuide();
+      stopJourneyGuide();
+      setText(ui.opsCStatusSub, '锁桌已到期 · 请重置后重新取号');
       rerouteOffers = null;
       renderReroute();
       renderJourneyStatus();
+    } else if (guideArrivalCallback && !guideArrived && party.status === 'walking') {
+      const guide = hooks.getGuideState?.();
+      if (guide?.arrived ?? (guide?.progress >= 1)) markGuideArrival();
+      else if (Number.isFinite(guide?.progress)) setWalk(guide.progress);
     }
   }
 
@@ -800,7 +885,7 @@ export function createOpsController({ engineClient, hooks }) {
     onClick(ui.opsRestoreCleanBtn, () => toggleClean(false));
     onClick(ui.opsRenderModeBtn, () => {
       cloudDesired = !cloudDesired;
-      hooks.setPointCloudMode(cloudDesired);
+      hooks.setPointCloudMode?.(cloudDesired);
       renderCloud();
     });
     onClick(ui.opsEnvBtn, () => toggleEnv(ui.opsEnvPopover.hidden));
@@ -939,6 +1024,12 @@ export function createOpsController({ engineClient, hooks }) {
         await commitOffer(quote.offers[Number(button.dataset.acceptOffer)], quote.networkVersion);
       });
     });
+    onClick(ui.opsCWalkSpeedBtn, () => {
+      guideSpeedMultiplier = GUIDE_SPEEDS[(GUIDE_SPEEDS.indexOf(guideSpeedMultiplier) + 1) % GUIDE_SPEEDS.length];
+      hooks.setGuideSpeed?.(guideSpeedMultiplier);
+      renderGuideControls();
+    });
+    onClick(ui.opsCWalkPauseBtn, () => setJourneyGuidePaused(!guidePaused));
     onClick(ui.opsCRerouteBtn, () => enqueue(triggerReroute));
     onClick(ui.opsCRerouteConfirm, (event) => {
       const button = event.target.closest('[data-reroute-choice]');
@@ -985,7 +1076,8 @@ export function createOpsController({ engineClient, hooks }) {
       opsCounterfactualBtn opsCounterfactualOut opsSubTabs opsDrawerBody opsTabStores opsTabCopilot
       opsTabLedger opsCOriginSelect opsCSizeSelect opsCOutdoorSelect opsCAccessibleCheck opsCTicketBtn
       opsCForm opsCQuotesBox opsCQuotesList opsCPartyBadge opsCExclusionsNote opsCStatusSub opsCJourneyBox
-      opsCJourneyStore opsCLockTimer opsCJourneyMeta opsCWalkProgress opsCWalkPct opsCRerouteBtn opsCRerouteConfirm
+      opsCJourneyStore opsCLockTimer opsCJourneyMeta opsCWalkProgress opsCWalkPct opsCWalkSpeedBtn opsCWalkPauseBtn
+      opsCRerouteBtn opsCRerouteConfirm
       opsCPreorderBtn opsCPreorderNote opsCCheckinBtn opsCResetBtn opsTimeline opsSimPlayBtn
       opsSimPlayIcon opsTimeSlider opsTimePill opsSpeedBtn`.split(/\s+/);
     ui = Object.fromEntries(ids.map((id) => [id, must(id)]));
@@ -1029,7 +1121,7 @@ export function createOpsController({ engineClient, hooks }) {
     return {
       snapshot, role, simSec, playing, cloudDesired, focusedId, drawer,
       strategyId: snapshot?.config.strategyId, events: snapshot?.config.events, overrides: snapshot?.config.overrides,
-      showcase, counterfactual, sensitivity, party, quote,
+      showcase, counterfactual, sensitivity, party, quote, guideSpeedMultiplier, guidePaused,
     };
   }
 
@@ -1037,10 +1129,8 @@ export function createOpsController({ engineClient, hooks }) {
     if (lifetime.signal.aborted) return;
     clearTimeout(searchTimer);
     lifetime.abort();
-    if (!snapshot) return;
-    hooks.stopGuide();
-    hooks.setHighlightedRoute(null);
-    hooks.setSwapShowcase(null, false);
+    stopJourneyGuide();
+    hooks.setSwapShowcase?.(null, false);
   }
 
   return { init, tick, selectEntity, getState, dispose };

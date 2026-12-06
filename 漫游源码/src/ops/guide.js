@@ -6,8 +6,10 @@ const EPSILON = 0.00001;
 const JOIN_TOLERANCE = 0.25;
 
 export function guideDisplayY(x, y, z, edgeId) {
-  // The schematic B1 transfer is depicted in the modeled Guomao ground-floor hall.
-  return EDGE_MAP[edgeId]?.pairId === 'E_A13_A14' ? groundYAt(x, z) : y;
+  const floorY = groundYAt(x, z, 'L0');
+  const layer = EDGE_MAP[edgeId]?.layer;
+  if (layer === 'B1' || layer === 'TRANSFER') return floorY;
+  return Math.max(Number.isFinite(y) ? y : floorY, floorY);
 }
 
 function vector(point) {
@@ -31,7 +33,7 @@ function expandRoute(route, startNodeId) {
   if (route.transitPrefix) spans.unshift(route.transitPrefix);
   if (!spans.length) {
     const node = NETWORK_NODES[route.nodeId ?? startNodeId];
-    return node ? [{ position: new THREE.Vector3(node.x, groundYAt(node.x, node.z, node.layer), node.z), nodeId: node.id }] : [];
+    return node ? [{ position: new THREE.Vector3(node.x, groundYAt(node.x, node.z, 'L0'), node.z), nodeId: node.id }] : [];
   }
 
   const result = [];
@@ -72,6 +74,18 @@ function expandRoute(route, startNodeId) {
   return result;
 }
 
+function groundPoints(points) {
+  for (const { position, edgeId } of points) {
+    position.y = guideDisplayY(position.x, position.y, position.z, edgeId);
+  }
+  return points;
+}
+
+function routeGuidePoints(route, startNodeId, visualPoints) {
+  const source = Array.isArray(visualPoints) && visualPoints.length >= 2 ? visualPoints : route;
+  return groundPoints(expandRoute(source, startNodeId));
+}
+
 function measurePath(points) {
   let length = 0;
   let lastNodeId;
@@ -99,7 +113,7 @@ function segmentAt(path, meters) {
   return path.segments[Math.min(lo, path.segments.length - 1)];
 }
 
-function attachReroute(points, position, currentEdge, edgeProgressM, currentNodeId) {
+function attachReroute(points, position, currentEdge, edgeProgressM, currentNodeId, buildPrefixPoints) {
   const first = points[0];
   if (position.distanceTo(first.position) < EPSILON) {
     return [{ ...first, position: position.clone(), nodeId: first.nodeId ?? currentNodeId }, ...points.slice(1)];
@@ -113,7 +127,8 @@ function attachReroute(points, position, currentEdge, edgeProgressM, currentNode
       : currentEdge.id;
     if (!EDGE_MAP[edgeId]) return null;
     const startDistM = reverse ? currentEdge.lengthM - edgeProgressM : edgeProgressM;
-    const prefix = expandRoute({ feasible: true, transitPrefix: { edgeId, startDistM } });
+    const route = { feasible: true, transitPrefix: { edgeId, startDistM, endDistM: EDGE_MAP[edgeId].lengthM } };
+    const prefix = routeGuidePoints(route, currentNodeId, buildPrefixPoints?.(route, { startNodeId: currentNodeId }));
     prefix[0].position.copy(position);
     prefix[0].nodeId ??= currentNodeId;
     return [...prefix, ...points];
@@ -151,7 +166,23 @@ function attachReroute(points, position, currentEdge, edgeProgressM, currentNode
   return null;
 }
 
-export function createStreetGuide(scene, camera, controlsBridge) {
+function samplePositionAt(path, meters, out) {
+  if (!path.segments.length) return path.points[0] ? out.copy(path.points[0].position) : out.set(0, 0, 0);
+  const clamped = THREE.MathUtils.clamp(meters, 0, path.length);
+  const segment = segmentAt(path, clamped);
+  if (!segment) return out.copy(path.points[0].position);
+  const t = THREE.MathUtils.clamp((clamped - segment.start) / segment.meters, 0, 1);
+  return out.copy(segment.a.position).lerp(segment.b.position, t);
+}
+
+function isObjectVisible(object) {
+  for (let cur = object; cur; cur = cur.parent) {
+    if (!cur.visible) return false;
+  }
+  return true;
+}
+
+export function createStreetGuide(scene, camera, controlsBridge, { obstructors = [] } = {}) {
   const group = new THREE.Group();
   group.name = 'TwinFlow_StreetGuide';
   group.visible = false;
@@ -187,7 +218,7 @@ export function createStreetGuide(scene, camera, controlsBridge) {
   const pulse = new THREE.Mesh(
     new THREE.PlaneGeometry(3.4, 3.4).rotateX(-Math.PI / 2),
     new THREE.ShaderMaterial({
-      uniforms: { time: { value: 0 }, tint: { value: new THREE.Color(0x1a73e8) } },
+      uniforms: { time: { value: 0 }, tint: { value: new THREE.Color(0x1a73e8) }, intensity: { value: 1 } },
       transparent: true,
       depthWrite: false,
       toneMapped: false,
@@ -195,13 +226,14 @@ export function createStreetGuide(scene, camera, controlsBridge) {
       fragmentShader: `
         uniform float time;
         uniform vec3 tint;
+        uniform float intensity;
         varying vec2 mark;
         void main() {
           float radius = length(mark - 0.5) * 2.0;
           float phase = fract(time * 0.7);
           float wave = exp(-pow((radius - 0.28 - 0.64 * phase) / 0.078, 2.0)) * (1.0 - phase);
           float soft = exp(-radius * radius * 5.0) * 0.18;
-          gl_FragColor = vec4(tint, (soft + wave * 0.46) * (1.0 - smoothstep(0.84, 1.0, radius)));
+          gl_FragColor = vec4(tint, intensity * (soft + wave * 0.46) * (1.0 - smoothstep(0.84, 1.0, radius)));
           #include <colorspace_fragment>
         }
       `,
@@ -217,10 +249,94 @@ export function createStreetGuide(scene, camera, controlsBridge) {
   const heading = new THREE.Vector3(0, 0, 1);
   const eye = new THREE.Vector3(), aim = new THREE.Vector3();
   const targetEye = new THREE.Vector3(), targetAim = new THREE.Vector3();
+  const raycaster = new THREE.Raycaster();
+  const probeOrigin = new THREE.Vector3();
+  const probeDir = new THREE.Vector3();
+  const candDir = new THREE.Vector3();
+  const candEye = new THREE.Vector3();
+  const candPoint = new THREE.Vector3();
+  const overheadOrigin = new THREE.Vector3();
+  const downDir = new THREE.Vector3(0, -1, 0);
+  const lookAheadPos = new THREE.Vector3();
   let path = measurePath([]);
-  let active = false, paused = false, ownsCamera = false;
-  let speedMps = 1.25, traveled = 0, walkedBeforeReroute = 0;
+  let active = false, arrived = false, paused = false, ownsCamera = false;
+  let baseSpeedMps = 1.25, speedMultiplier = 1, traveled = 0, walkedBeforeReroute = 0;
   let currentEdgeId = null, currentNodeId = null, edgeProgressM = 0;
+  let clearYawOffset = 0, clearProbeCooldown = 0;
+  let targetFacade, onArrive, rerouteVisualPoints;
+
+  const YAW_SWEEP = [0, 0.55, -0.55, 1.05, -1.05, 1.55, -1.55, 2.1, -2.1, Math.PI];
+
+  function firstVisibleHitDist(origin, dir, maxDist) {
+    raycaster.set(origin, dir);
+    raycaster.near = 0.2;
+    raycaster.far = maxDist;
+    const hits = raycaster.intersectObjects(obstructors, true);
+    for (const hit of hits) {
+      if (isObjectVisible(hit.object)) return hit.distance;
+    }
+    return Infinity;
+  }
+
+  function isOverheadBlocked(point) {
+    overheadOrigin.set(point.x, point.y + 12, point.z);
+    return firstVisibleHitDist(overheadOrigin, downDir, 11.6) < Infinity;
+  }
+
+  function resolveClearEye(pivot, desiredEye, out, forceProbe = false) {
+    if (!obstructors.length) {
+      clearYawOffset = 0;
+      return out.copy(desiredEye);
+    }
+    if (!forceProbe && clearProbeCooldown > 0) {
+      candDir.subVectors(desiredEye, pivot);
+      if (clearYawOffset !== 0) candDir.applyAxisAngle(THREE.Object3D.DEFAULT_UP, clearYawOffset);
+      return out.copy(pivot).add(candDir);
+    }
+    clearProbeCooldown = 0.12;
+    probeDir.subVectors(desiredEye, pivot);
+    const totalLen = probeDir.length();
+    if (totalLen < EPSILON) return out.copy(desiredEye);
+    probeDir.divideScalar(totalLen);
+
+    const pivotOpenSky = !isOverheadBlocked(pivot);
+    const directHit = firstVisibleHitDist(pivot, probeDir, totalLen);
+    if (directHit >= totalLen - 0.45 && (!pivotOpenSky || !isOverheadBlocked(desiredEye))) {
+      clearYawOffset = 0;
+      return out.copy(desiredEye);
+    }
+
+    const baseVec = candEye.subVectors(desiredEye, pivot);
+    let bestAngle = 0;
+    let bestHit = directHit;
+    for (const angle of YAW_SWEEP) {
+      if (angle === 0) continue;
+      candDir.copy(baseVec).applyAxisAngle(THREE.Object3D.DEFAULT_UP, angle).normalize();
+      const hit = firstVisibleHitDist(pivot, candDir, totalLen);
+      candPoint.copy(pivot).addScaledVector(candDir, totalLen);
+      if (hit >= totalLen - 0.45 && (!pivotOpenSky || !isOverheadBlocked(candPoint))) {
+        clearYawOffset = angle;
+        return out.copy(candPoint);
+      }
+      if (hit > bestHit) {
+        bestHit = hit;
+        bestAngle = angle;
+      }
+    }
+    clearYawOffset = bestAngle;
+    candDir.copy(baseVec).applyAxisAngle(THREE.Object3D.DEFAULT_UP, bestAngle).normalize();
+    const safeLen = Number.isFinite(bestHit) ? Math.max(2.2, bestHit - 0.85) : totalLen;
+    return out.copy(pivot).addScaledVector(candDir, safeLen);
+  }
+
+  const setPose = (eye, aim, fov, options) => {
+    if (controlsBridge.setPose) controlsBridge.setPose(eye, aim, fov, options);
+    else controlsBridge.setExternalPose(eye, aim, fov);
+  };
+
+  function setSpeedMultiplier(mult) {
+    if (Number.isFinite(mult) && mult > 0) speedMultiplier = THREE.MathUtils.clamp(mult, 1, 8);
+  }
 
   function releaseCamera() {
     if (!ownsCamera) return;
@@ -234,7 +350,7 @@ export function createStreetGuide(scene, camera, controlsBridge) {
       const { a, b, meters, start, lastNodeId } = segment;
       const t = THREE.MathUtils.clamp((traveled - start) / meters, 0, 1);
       position.copy(a.position).lerp(b.position, t);
-      currentEdgeId = b.edgeId ?? a.edgeId ?? null;
+      currentEdgeId = b.edgeId ?? null;
       edgeProgressM = THREE.MathUtils.lerp(a.edgeId === currentEdgeId ? a.edgeDistM ?? 0 : 0, b.edgeDistM ?? 0, t);
       currentNodeId = (traveled >= path.length ? path.endNodeId : lastNodeId) ?? EDGE_MAP[currentEdgeId]?.from ?? null;
       tangent.subVectors(b.position, a.position);
@@ -243,65 +359,160 @@ export function createStreetGuide(scene, camera, controlsBridge) {
       else tangent.copy(heading);
     } else if (path.points.length) {
       position.copy(path.points[0].position);
-      currentNodeId = path.points[0].nodeId ?? null;
+      currentNodeId = path.endNodeId ?? null;
+      tangent.copy(heading);
     }
+    position.y = guideDisplayY(position.x, position.y, position.z, currentEdgeId);
     group.position.copy(position);
-    group.position.y = guideDisplayY(position.x, position.y, position.z, currentEdgeId);
     beacon.rotation.y = Math.atan2(-tangent.x, -tangent.z);
   }
 
+  function arrive() {
+    active = paused = false;
+    arrived = true;
+    pulse.material.uniforms.intensity.value = 0.58;
+    if (targetFacade?.arrival) {
+      const [x, z] = targetFacade.arrival;
+      position.set(x, targetFacade.arrivalGroundY ?? groundYAt(x, z, 'L0'), z);
+      group.position.copy(position);
+    }
+    if (!controlsBridge.isDragging()) {
+      if (targetFacade) {
+        const { facade: [x, z], yaw, groundY, style } = targetFacade;
+        const isTotem = style === 'b1-totem';
+        const dist = isTotem ? 7.5 : 10.0;
+        const eyeY = groundY + (isTotem ? 2.6 : 3.4);
+        const aimY = groundY + (isTotem ? 2.1 : 3.1);
+        targetEye.set(x + Math.sin(yaw) * dist, eyeY, z + Math.cos(yaw) * dist);
+        targetAim.set(x, aimY, z);
+        probeOrigin.set(x + Math.sin(yaw) * 1.5, aimY, z + Math.cos(yaw) * 1.5);
+      } else {
+        targetEye.copy(position).addScaledVector(tangent, -8.8);
+        targetEye.y += 4;
+        targetAim.copy(position);
+        targetAim.y += 2.2;
+        probeOrigin.copy(targetAim);
+      }
+      resolveClearEye(probeOrigin, targetEye, targetEye, true);
+      ownsCamera = true;
+      setPose(targetEye, targetAim, 44, { smooth: true });
+    }
+    releaseCamera();
+    const callback = onArrive;
+    onArrive = undefined;
+    callback?.();
+  }
+
   function stop() {
-    active = paused = group.visible = false;
+    active = arrived = paused = group.visible = false;
     releaseCamera();
     path = measurePath([]);
-    traveled = walkedBeforeReroute = edgeProgressM = 0;
+    traveled = walkedBeforeReroute = edgeProgressM = clearYawOffset = clearProbeCooldown = 0;
+    speedMultiplier = 1;
     currentEdgeId = currentNodeId = null;
+    targetFacade = onArrive = rerouteVisualPoints = undefined;
     position.set(0, 0, 0);
   }
 
   return {
     startRoute(route, options = {}) {
-      const points = expandRoute(route, options.startNodeId);
+      const points = routeGuidePoints(route, options.startNodeId, options.visualPoints);
       if (!points.length || points.some(point => !point.position.toArray().every(Number.isFinite))) return false;
       stop();
       path = measurePath(points);
-      const requestedSpeed = options.speedMps ?? options.walkSpeedMps;
-      speedMps = Number.isFinite(requestedSpeed) && requestedSpeed > 0 ? requestedSpeed : 1.25;
-      active = group.visible = path.length > EPSILON;
+      const requestedSpeed = options.speedMultiplier == null ? options.speedMps ?? options.walkSpeedMps : undefined;
+      baseSpeedMps = Number.isFinite(requestedSpeed) && requestedSpeed > 0 ? requestedSpeed : 1.25;
+      setSpeedMultiplier(options.speedMultiplier);
+      ({ targetFacade, onArrive, rerouteVisualPoints } = options);
+      active = group.visible = true;
+      pulse.material.uniforms.intensity.value = 1;
       paused = Boolean(options.paused);
       camera.getWorldDirection(heading);
       heading.y = 0;
       if (heading.lengthSq() < EPSILON) heading.set(0, 0, 1);
       else heading.normalize();
       sample();
+      const startGroundY = groundYAt(position.x, position.z, 'L0');
+      samplePositionAt(path, Math.min(path.length, 16), lookAheadPos);
+      lookAheadPos.sub(position);
+      lookAheadPos.y = 0;
+      if (lookAheadPos.lengthSq() > EPSILON) {
+        heading.copy(lookAheadPos).normalize();
+      } else if (targetFacade?.arrival) {
+        lookAheadPos.set(targetFacade.arrival[0] - position.x, 0, targetFacade.arrival[1] - position.z);
+        heading.copy(lookAheadPos.lengthSq() > EPSILON ? lookAheadPos.normalize() : tangent);
+      } else {
+        heading.copy(tangent);
+      }
+      if (camera.position.y > startGroundY + 26 ||
+          Math.hypot(camera.position.x - position.x, camera.position.z - position.z) > 12) {
+        eye.copy(position).addScaledVector(heading, -8.8);
+        eye.y = startGroundY + 3.8;
+        probeOrigin.set(position.x, startGroundY + 1.75, position.z);
+        resolveClearEye(probeOrigin, eye, eye, true);
+        aim.copy(position).addScaledVector(heading, 16);
+        aim.y = startGroundY + 1.45;
+        ownsCamera = true;
+        setPose(eye, aim, 44);
+      }
+      if (path.length <= EPSILON) arrive();
       return true;
     },
 
-    updateRouteFromCurrentPos(newRoute) {
+    updateRouteFromCurrentPos(newRoute, options = {}) {
       if (!active) return false;
-      const points = expandRoute(newRoute, currentNodeId);
+      const context = { startNodeId: currentNodeId, ...options };
+      const buildPoints = options.rerouteVisualPoints ?? rerouteVisualPoints;
+      const points = routeGuidePoints(newRoute, context.startNodeId,
+        options.visualPoints ?? buildPoints?.(newRoute, context));
       if (!points.length || points.some(point => !point.position.toArray().every(Number.isFinite))) return false;
-      const replacement = attachReroute(points, position, EDGE_MAP[currentEdgeId], edgeProgressM, currentNodeId);
+      const replacement = attachReroute(points, position, EDGE_MAP[currentEdgeId], edgeProgressM, currentNodeId, buildPoints);
       if (!replacement) return false;
       walkedBeforeReroute += traveled;
       traveled = 0;
       path = measurePath(replacement);
+      setSpeedMultiplier(options.speedMultiplier);
+      if ('targetFacade' in options) targetFacade = options.targetFacade;
+      if ('onArrive' in options) onArrive = options.onArrive;
+      if ('rerouteVisualPoints' in options) rerouteVisualPoints = options.rerouteVisualPoints;
       sample();
+      if (path.length <= EPSILON) arrive();
       return true;
     },
 
-    setPaused(flag) { paused = Boolean(flag); },
+    setPaused(flag) { paused = active && Boolean(flag); },
+    setSpeedMultiplier,
+    getSpeedMultiplier() { return speedMultiplier; },
+    addObstructor(object) {
+      if (object && !obstructors.includes(object)) obstructors.push(object);
+    },
+    setObstructors(list = []) {
+      obstructors.length = 0;
+      for (const item of list) if (item) obstructors.push(item);
+    },
     stop,
 
     isActive() { return active; },
+
+    getVisualPoints() {
+      return path.points.map(({ position: { x, y, z }, edgeId, edgeDistM, nodeId }) =>
+        ({ x, y, z, edgeId, edgeDistM, nodeId }));
+    },
 
     getProgressState() {
       const walkedMeters = walkedBeforeReroute + traveled;
       const remainingMeters = Math.max(0, path.length - traveled);
       const totalMeters = walkedMeters + remainingMeters;
+      const ratio = totalMeters > 0 ? walkedMeters / totalMeters : Number(arrived);
       return {
         active,
-        progress: totalMeters > 0 ? walkedMeters / totalMeters : Number(path.points.length > 0),
+        arrived,
+        paused,
+        speedMultiplier,
+        remainingM: remainingMeters,
+        totalM: totalMeters,
+        ratio,
+        progress: ratio,
         walkedMeters,
         totalMeters,
         remainingMeters,
@@ -313,15 +524,15 @@ export function createStreetGuide(scene, camera, controlsBridge) {
     },
 
     update(dt) {
-      if (!active) return;
+      if (!group.visible) return;
       const elapsed = Number.isFinite(dt) ? Math.max(0, dt) : 0;
       pulse.material.uniforms.time.value += elapsed;
+      if (!active) return;
       beacon.position.y = 0.28 + 0.035 * Math.sin(pulse.material.uniforms.time.value * 3.2);
-      if (!paused) traveled = Math.min(path.length, traveled + elapsed * speedMps);
+      if (!paused) traveled = Math.min(path.length, traveled + elapsed * baseSpeedMps * speedMultiplier);
       sample();
       if (traveled >= path.length) {
-        active = group.visible = false;
-        releaseCamera();
+        arrive();
         return;
       }
       if (controlsBridge.isDragging()) {
@@ -334,18 +545,21 @@ export function createStreetGuide(scene, camera, controlsBridge) {
         camera.getWorldDirection(aim).multiplyScalar(20).add(eye);
         ownsCamera = true;
       }
+      clearProbeCooldown = Math.max(0, clearProbeCooldown - elapsed);
       const blend = 1 - Math.exp(-elapsed * 5);
       heading.lerp(tangent, blend);
       if (heading.lengthSq() < EPSILON) heading.copy(tangent);
       heading.normalize();
       targetEye.copy(group.position).addScaledVector(heading, -8.8);
-      targetEye.y += 3.5;
+      targetEye.y += 3.4;
+      probeOrigin.set(group.position.x, group.position.y + 1.75, group.position.z);
+      resolveClearEye(probeOrigin, targetEye, targetEye, false);
       targetAim.copy(group.position).addScaledVector(heading, 16);
       targetAim.y += 1.45;
       const cameraBlend = 1 - Math.exp(-elapsed * 9);
       eye.lerp(targetEye, cameraBlend);
       aim.lerp(targetAim, cameraBlend);
-      controlsBridge.setExternalPose(eye, aim, 44);
+      setPose(eye, aim, 44);
     },
 
     dispose() {

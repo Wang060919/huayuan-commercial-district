@@ -2,7 +2,7 @@ import { readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { build } from 'esbuild';
+import { build, transformSync } from 'esbuild';
 import { gzipSync } from 'node:zlib';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -35,14 +35,19 @@ async function loadGlbPayload() {
       bytes.readUInt32LE(4) !== 2 || bytes.readUInt32LE(8) !== bytes.length) {
     throw new Error('文件不是完整的 glTF 2.0 二进制模型：' + model);
   }
-  const gz = gzipSync(bytes, { level: 6 });
+  const gz = gzipSync(bytes, { level: 9 });
   const useGzip = gz.length < bytes.length * 0.97;
+  const encoded = (useGzip ? gz : bytes).toString('base64');
   glbCache = {
-    data: (useGzip ? gz : bytes).toString('base64'),
+    data: encoded,
     comp: useGzip ? 'gzip' : '',
+    rawBytes: bytes.length,
+    outBytes: Buffer.byteLength(encoded),
   };
   return glbCache;
 }
+
+const breakdown = new Map();
 
 async function valueFor(key) {
   if (key === 'JS' || key === 'OPSWORKER') {
@@ -56,11 +61,28 @@ async function valueFor(key) {
       platform: 'browser',
       define: key === 'JS' ? { 'import.meta.url': 'document.baseURI' } : undefined,
     });
-    return result.outputFiles[0].text.replace(/<\/script/gi, match => '<\\/' + match.slice(2));
+    const text = result.outputFiles[0].text.replace(/<\/script/gi, match => '<\\/' + match.slice(2));
+    const rawBytes = Buffer.byteLength(text);
+    if (key === 'JS') {
+      const encoded = gzipSync(Buffer.from(text, 'utf8'), { level: 9 }).toString('base64');
+      breakdown.set(key, { rawBytes, outBytes: Buffer.byteLength(encoded), comp: 'gzip' });
+      return encoded;
+    }
+    breakdown.set(key, { rawBytes, outBytes: rawBytes, comp: 'plain' });
+    return text;
   }
-  if (key === 'GLB') return (await loadGlbPayload()).data;
+  if (key === 'GLB') {
+    const glb = await loadGlbPayload();
+    breakdown.set(key, { rawBytes: glb.rawBytes, outBytes: glb.outBytes, comp: glb.comp || 'raw-b64' });
+    return glb.data;
+  }
   if (key === 'GLBCOMP') return (await loadGlbPayload()).comp;
-  if (key === 'OPSCSS') return readFile(join(root, 'src', 'ops', 'ops.css'), 'utf8');
+  if (key === 'OPSCSS') {
+    const css = await readFile(join(root, 'src', 'ops', 'ops.css'), 'utf8');
+    const minified = transformSync(css, { loader: 'css', minify: true }).code.trim();
+    breakdown.set(key, { rawBytes: Buffer.byteLength(css), outBytes: Buffer.byteLength(minified), comp: 'min-css' });
+    return minified;
+  }
   const path = files.get(key);
   if (!path) throw new Error('未识别的页面占位符 ' + key);
   const bytes = await readFile(path);
@@ -70,11 +92,21 @@ async function valueFor(key) {
       throw new Error('文件不是完整的 glTF 2.0 二进制模型：' + path);
     }
   }
-  return bytes.toString('base64');
+  const encoded = gzipSync(bytes, { level: 9 }).toString('base64');
+  breakdown.set(key, { rawBytes: bytes.length, outBytes: Buffer.byteLength(encoded), comp: 'gzip' });
+  return encoded;
 }
 const values = new Map(await Promise.all(keys.map(async key => [key, await valueFor(key)])));
 // A callback preserves generated JavaScript literals such as "$&" and "$1".
-const html = template.replace(marker, (_, key) => values.get(key));
+const html = template.replace(marker, (_, key) => {
+  const val = values.get(key);
+  if (val === undefined) throw new Error('占位符缺少替换值：' + key);
+  return val;
+});
+const leftover = html.match(/##[a-z][a-z\d]*##/gi);
+if (leftover) {
+  throw new Error('构建产物残留未替换占位符：' + [...new Set(leftover)].join(', '));
+}
 const temporary = join(dirname(output), '.twinflow-' + randomUUID() + '.html');
 try {
   await writeFile(temporary, html, { encoding: 'utf8', flag: 'wx' });
@@ -82,4 +114,11 @@ try {
 } finally {
   await rm(temporary, { force: true });
 }
-console.log('已生成 ' + output + '（' + (Buffer.byteLength(html) / 1048576).toFixed(1) + ' MiB）');
+const totalBytes = Buffer.byteLength(html);
+const fmtMiB = (b) => (b / 1048576).toFixed(3) + ' MiB';
+console.log('已生成 ' + output + '（' + (totalBytes / 1048576).toFixed(2) + ' MiB）');
+for (const key of ['GLB', 'JS', 'carbytes', 'dracoWASM', 'dracoJS', 'OPSCSS', 'OPSWORKER']) {
+  const item = breakdown.get(key);
+  if (!item) continue;
+  console.log(`  - ${key.padEnd(9)}: ${fmtMiB(item.rawBytes)} -> ${fmtMiB(item.outBytes)} [${item.comp}]`);
+}

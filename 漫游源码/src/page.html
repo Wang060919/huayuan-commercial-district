@@ -179,7 +179,7 @@
     <div class="ops-c-head">
       <div>
         <div class="ops-c-title">C 端随行导航与锁桌闭环</div>
-        <div class="ops-c-sub" id="opsCStatusSub">模拟取号 → 报价锁桌 → 3D 街面跟拍 → 核销</div>
+        <div class="ops-c-sub" id="opsCStatusSub" aria-live="polite">模拟取号 → 报价锁桌 → 3D 街面跟拍 → 核销</div>
       </div>
       <button type="button" class="ops-mini-btn" id="opsCResetBtn">重置</button>
     </div>
@@ -221,7 +221,11 @@
         <div class="ops-kv-row"><strong id="opsCJourneyStore"></strong><span class="ops-badge is-ok tnum" id="opsCLockTimer" title="锁桌保留倒计时（分:秒），到期自动释放">锁桌剩 22:00</span></div>
         <div class="ops-note tnum" id="opsCJourneyMeta"></div>
         <div class="ops-kv-row ops-note tnum"><span>步行进度</span><span id="opsCWalkPct">0%</span></div>
-        <div class="ops-bar-track" title="沿推荐路线的步行进度"><div class="ops-bar-fill" id="opsCWalkProgress" style="width:0%;background:var(--ops-blue)"></div></div>
+        <div class="ops-bar-track" title="沿推荐路线的步行进度"><div class="ops-bar-fill" id="opsCWalkProgress" style="width:0%" role="progressbar" aria-label="步行进度" aria-valuenow="0"></div></div>
+        <div class="ops-walk-ctrl-row" role="group" aria-label="街面跟拍控制">
+          <button id="opsCWalkSpeedBtn" type="button" class="ops-walk-ctrl-btn" title="切换街面步行跟拍倍速">跟拍 1×</button>
+          <button id="opsCWalkPauseBtn" type="button" class="ops-walk-ctrl-btn" title="暂停或继续街面跟拍">暂停跟拍</button>
+        </div>
         <div class="ops-btn-row">
           <button type="button" class="ops-mini-btn" id="opsCRerouteBtn">触发在途封控重算</button>
           <button type="button" class="ops-mini-btn" id="opsCPreorderBtn">模拟预点单</button>
@@ -275,4 +279,23 @@
   <form method="dialog"><button autofocus>关闭</button></form>
 </dialog>
 
-<script type="application/octet-stream" id="carbytes">##carbytes##</script><script type="application/octet-stream" id="dracoJS">##dracoJS##</script><script type="application/octet-stream" id="dracoWASM">##dracoWASM##</script><script type="application/octet-stream" id="modelbytes" data-compression="##GLBCOMP##">##GLB##</script><script type="text/plain" id="opsWorkerJS">##OPSWORKER##</script><script>##JS##</script></body></html>
+<script type="application/octet-stream" id="carbytes" data-compression="gzip">##carbytes##</script><script type="application/octet-stream" id="dracoJS" data-compression="gzip">##dracoJS##</script><script type="application/octet-stream" id="dracoWASM" data-compression="gzip">##dracoWASM##</script><script type="application/octet-stream" id="modelbytes" data-compression="##GLBCOMP##">##GLB##</script><script type="text/plain" id="opsWorkerJS">##OPSWORKER##</script><script type="application/octet-stream" id="appJS" data-compression="gzip">##JS##</script><script>
+(async () => {
+  const el = document.getElementById('appJS');
+  const b64 = el.textContent.trim();
+  el.textContent = '';
+  const u8 = Uint8Array.fromBase64
+    ? Uint8Array.fromBase64(b64)
+    : Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const buf = el.dataset.compression === 'gzip'
+    ? await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+    : u8.buffer;
+  const s = document.createElement('script');
+  s.textContent = new TextDecoder().decode(buf);
+  document.body.appendChild(s);
+})().catch((err) => {
+  console.error(err);
+  const t = document.getElementById('loadingText');
+  if (t) t.textContent = '模型脚本解压失败，请使用现代桌面浏览器。';
+});
+</script></body></html>

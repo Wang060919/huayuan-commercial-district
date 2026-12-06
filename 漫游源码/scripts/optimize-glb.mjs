@@ -63,13 +63,34 @@ async function convertTexturesToWebP(doc) {
       const dstFile = join(workDir, `${i}.webp`);
       await writeFile(srcFile, bytes);
 
+      const isRoadAlbedo = /^road-albedo$/i.test(name);
+      const isRoadNormal = /^road-normal$/i.test(name);
+      const isGranite = /^granite$/i.test(name);
+      const isLightMap2k = /^.+_(?:gi|ao)_2k$/i.test(name);
+      const isTileOrMembrane1k =
+        /^(?:bank_granite_(?:normal|albedo|orm)|roof_membrane_albedo|plaza_granite_normal|paving-orm)$/i.test(
+          name,
+        );
+
       const isTech = /normal|orm|湿度|激光微孔|遮罩/i.test(name);
       const isAlpha = mime === 'image/png' && (await hasAlphaChannel(srcFile));
       const isMaskOrMicro = /激光微孔|遮罩|湿度/.test(name);
 
       const args = [srcFile, '-strip'];
+      if (isRoadAlbedo || isRoadNormal || isGranite) {
+        args.push('-resize', '512x512>');
+      } else if (isLightMap2k || isTileOrMembrane1k) {
+        args.push('-resize', '1024x1024>');
+      }
+
       if (isAlpha || isMaskOrMicro) {
         args.push('-define', 'webp:lossless=true', '-define', 'webp:method=5');
+      } else if (isRoadNormal) {
+        args.push('-quality', '88', '-define', 'webp:method=5');
+      } else if (isRoadAlbedo || isGranite) {
+        args.push('-quality', '82', '-define', 'webp:method=5');
+      } else if (isLightMap2k) {
+        args.push('-quality', '80', '-define', 'webp:method=5');
       } else if (isTech) {
         args.push('-quality', '92', '-define', 'webp:method=5');
       } else {
@@ -105,6 +126,14 @@ async function main() {
 
   const doc = await io.read(inputPath);
   const root = doc.getRoot();
+
+  const countPrims = () =>
+    root.listMeshes().reduce((sum, m) => sum + m.listPrimitives().length, 0);
+  const countTexBytes = () =>
+    root.listTextures().reduce((sum, t) => sum + (t.getImage()?.byteLength || 0), 0);
+
+  const beforePrims = countPrims();
+  const beforeTexBytes = countTexBytes();
 
   let strippedTangents = 0;
   let strippedTexcoords = 0;
@@ -153,14 +182,16 @@ async function main() {
     draco({
       method: 'edgebreaker',
       encodeSpeed: 5,
-      decodeSpeed: 8,
-      quantizePosition: 16,
-      quantizeNormal: 10,
-      quantizeTexcoord: 14,
-      quantizeGeneric: 12,
+      decodeSpeed: 10,
+      quantizePosition: 14,
+      quantizeNormal: 9,
+      quantizeTexcoord: 12,
+      quantizeGeneric: 11,
     }),
   );
 
+  const afterPrims = countPrims();
+  const afterTexBytes = countTexBytes();
   const outBytes = await io.writeBinary(doc);
   const tempPath = join(dirname(outputPath), '.twinflow-glb-' + randomUUID() + '.glb');
   try {
@@ -174,6 +205,8 @@ async function main() {
   const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
   console.log(
     `GLB 优化完成 (${elapsed}s): ${(inBytes / 1048576).toFixed(2)} MiB -> ${(outBytes.byteLength / 1048576).toFixed(2)} MiB` +
+    ` | 纹理: ${(beforeTexBytes / 1048576).toFixed(2)} MiB -> ${(afterTexBytes / 1048576).toFixed(2)} MiB` +
+    ` | Primitives: ${beforePrims} -> ${afterPrims}` +
     ` | 移除冗余 TANGENT: ${strippedTangents}, 冗余 TEXCOORD: ${strippedTexcoords}` +
     ` | WebP 转换: ${webpStats.converted} 张 (省 ${(webpStats.savedBytes / 1048576).toFixed(2)} MiB)`
   );
