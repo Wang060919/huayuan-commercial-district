@@ -1,0 +1,83 @@
+{
+  "canvas": [
+    2720,
+    1530
+  ],
+  "target": [
+    1920,
+    1080
+  ],
+  "bg": {
+    "x": 0,
+    "y": 0,
+    "w": 1920,
+    "h": 1080,
+    "kb": 24.4
+  },
+  "layer1": {
+    "x": 0,
+    "y": 506,
+    "w": 1920,
+    "h": 574,
+    "canvas_x": 0,
+    "canvas_y": 717,
+    "canvas_w": 2720,
+    "canvas_h": 813,
+    "trimmed_mae": 3.83,
+    "mae": 10.69,
+    "kb": 79.0
+  },
+  "layer2": {
+    "x": 1271,
+    "y": 330,
+    "w": 649,
+    "h": 347,
+    "canvas_x": 1800,
+    "canvas_y": 467,
+    "canvas_w": 920,
+    "canvas_h": 492,
+    "trimmed_mae": 1.29,
+    "mae": 2.94,
+    "kb": 43.8
+  },
+  "layer3": {
+    "x": 335,
+    "y": 414,
+    "w": 1585,
+    "h": 248,
+    "canvas_x": 475,
+    "canvas_y": 587,
+    "canvas_w": 2245,
+    "canvas_h": 351,
+    "trimmed_mae": 1.72,
+    "mae": 5.28,
+    "kb": 54.9
+  },
+  "layer4": {
+    "x": 724,
+    "y": 35,
+    "w": 570,
+    "h": 518,
+    "canvas_x": 1025,
+    "canvas_y": 50,
+    "canvas_w": 808,
+    "canvas_h": 734,
+    "trimmed_mae": 0.83,
+    "mae": 1.66,
+    "kb": 51.4
+  },
+  "depth_order_back_to_front": [
+    "bg",
+    "layer1",
+    "layer2",
+    "layer4",
+    "layer3"
+  ],
+  "notes": {
+    "bg": "Blue-hour twilight sky & distant horizon skyline (Z_far)",
+    "layer1": "Full-width wet granite plaza + left/right avenues & crosswalk (clean inpainted plaza without baked building reflection — ideal for live mirrored shader reflection of layer4!)",
+    "layer2": "Right-side midground brick buildings, distant towers & tree ground-glow (physically behind layer4 right wing; shares tree silhouette with layer3)",
+    "layer4": "HERO Bank of Communications Clock Tower (交通银行钟楼, lock at Z=0 anchor)",
+    "layer3": "Foreground left streetlamps + right roadside tree, median railing & moving headlights/cars (closest foreground plane)"
+  }
+}

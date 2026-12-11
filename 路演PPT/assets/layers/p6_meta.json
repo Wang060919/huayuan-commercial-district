@@ -1,0 +1,83 @@
+{
+  "canvas": [
+    2720,
+    1530
+  ],
+  "target": [
+    1920,
+    1080
+  ],
+  "bg": {
+    "x": 0,
+    "y": 0,
+    "w": 1920,
+    "h": 1080,
+    "kb": 128.9
+  },
+  "layer1": {
+    "x": 506,
+    "y": 0,
+    "w": 1414,
+    "h": 1080,
+    "canvas_x": 717,
+    "canvas_y": 0,
+    "canvas_w": 2003,
+    "canvas_h": 1530,
+    "trimmed_mae": 8.59,
+    "mae": 33.81,
+    "kb": 137.0
+  },
+  "layer2": {
+    "x": 532,
+    "y": 76,
+    "w": 1033,
+    "h": 635,
+    "canvas_x": 754,
+    "canvas_y": 108,
+    "canvas_w": 1464,
+    "canvas_h": 899,
+    "trimmed_mae": 3.57,
+    "mae": 11.56,
+    "kb": 93.0
+  },
+  "layer3": {
+    "x": 208,
+    "y": 746,
+    "w": 788,
+    "h": 242,
+    "canvas_x": 294,
+    "canvas_y": 1057,
+    "canvas_w": 1117,
+    "canvas_h": 343,
+    "trimmed_mae": 1.6,
+    "mae": 6.89,
+    "kb": 21.8
+  },
+  "layer4": {
+    "x": 316,
+    "y": 774,
+    "w": 819,
+    "h": 258,
+    "canvas_x": 448,
+    "canvas_y": 1097,
+    "canvas_w": 1160,
+    "canvas_h": 365,
+    "trimmed_mae": 3.16,
+    "mae": 9.52,
+    "kb": 14.6
+  },
+  "depth_order_back_to_front": [
+    "bg",
+    "layer1",
+    "layer2",
+    "layer3",
+    "layer4"
+  ],
+  "notes": {
+    "bg": "Twilight residential & glass office towers + clean inpainted wet granite plaza pavement (Z_far)",
+    "layer1": "HERO Guomao 360 corner podium structure, faceted cladding, colonnade, escalator & storefronts (lock as Z=0 anchor)",
+    "layer2": "Isolated curved LED media wall, ◆ 新田 360 广场 signage, H&M/UNIQLO totem & glowing storefront lettering (mount tightly in front of layer1, e.g. Z=+0.5..+0.8, ideal for subtle LED desaturation / strategy-mood tinting!)",
+    "layer3": "Plaza foreground bronze sculpture on glowing ring pedestal, bench planters & row of illuminated pathway bollards",
+    "layer4": "Closest foreground walking pedestrians across the plaza"
+  }
+}

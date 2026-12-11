@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TwinFlow 智巡 · 花园路商圈三维数字孪生调度系统</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div id="deck-root" class="deck-root">
+    <div id="stage-shell" class="stage-shell" data-act="0">
+      <canvas id="webgl-stage"></canvas>
+      <video id="transition-video" class="transition-video" muted playsinline preload="auto" aria-hidden="true"></video>
+
+      <!-- Subtle optical edge framing + whisper 35mm organic film grain -->
+      <div class="stage-atmosphere" aria-hidden="true"></div>
+      <div class="cinema-grain" aria-hidden="true"></div>
+
+      <!-- Dynamic CinemaScope 2.39:1 Letterbox Bars -->
+      <div class="cinema-bar cinema-bar-top" id="cine-bar-top" aria-hidden="true"></div>
+      <div class="cinema-bar cinema-bar-bottom" id="cine-bar-bottom" aria-hidden="true"></div>
+
+      <!-- Whisper Transition Timecode Pulse (appears briefly at speed-ramp midpoint only) -->
+      <div class="transit-whisper" id="transit-whisper" aria-hidden="true">
+        <span class="transit-clock tabular" id="transit-clock">18:35</span>
+        <span class="transit-sep"></span>
+        <span class="transit-place" id="transit-place">花园路走廊 · 突发细雨</span>
+      </div>
+
+      <!-- Ultra-Quiet Roadshow Top Margin (zero website navbar; timestamp left + page index right) -->
+      <header class="site-header" id="site-header" aria-label="页面信息">
+        <div class="chronicle-stamp" id="chronicle-stamp" aria-live="polite">
+          <span class="chronicle-time tabular" id="chronicle-time">18:35</span>
+          <span class="chronicle-dot" aria-hidden="true">·</span>
+          <span class="chronicle-act" id="chronicle-act">花园路晚高峰</span>
+        </div>
+        <div class="slide-index tabular" id="slide-index">01 / 10</div>
+      </header>
+
+      <!-- ==================== P1: OPENING COVER ==================== -->
+      <section class="slide-overlay is-active" data-slide="0" aria-label="封面">
+        <div class="cover-horizon">
+          <div class="cover-copy">
+            <h1 class="cover-title cine-mask" style="--beat: 0">
+              <span class="mask-line">智巡：花园路商圈三维数字孪生调度系统</span>
+            </h1>
+            <p class="cover-subtitle cine-beat" style="--beat: 1">
+              以三维实景与全局网络流，重塑晚高峰双核秩序
+            </p>
+          </div>
+          <p class="cover-credit cine-beat" style="--beat: 2">河南财经政法大学 · 没毛病队</p>
+        </div>
+
+        <div class="explode-legend" id="p1-explode-legend" aria-hidden="true">
+          <span>天空与雨后广场</span>
+          <span>正弘城建筑立面</span>
+          <span>入口展车与阶梯</span>
+          <span>游逛客流</span>
+          <span>红雕前景</span>
+        </div>
+      </section>
+
+      <!-- ==================== P2: LATE-PEAK PAIN POINT ==================== -->
+      <section class="slide-overlay" data-slide="1" aria-label="晚高峰细雨错配痛点">
+        <div class="editorial-col p2-col">
+          <h2 class="scene-headline cine-mask" style="--beat: 0">
+            <span class="mask-line">一场 18:35 的细雨</span>
+            <span class="mask-line">把整条商圈撕成两半</span>
+          </h2>
+
+          <div class="metric-stack cine-beat" style="--beat: 1">
+            <div class="metric-block" id="p2-stat-hot">
+              <div class="metric-figure tabular" id="p2-hot-num">88<span class="metric-unit">组</span></div>
+              <p class="metric-lead">晚高峰人工基线弃单，占比 34.1%</p>
+            </div>
+
+            <div class="hairline-rule" aria-hidden="true"></div>
+
+            <div class="metric-block is-spare">
+              <div class="metric-figure tabular">17.0<span class="metric-unit">%</span></div>
+              <p class="metric-lead">步行 3–6 分钟圈余桌承接率</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Clean Hairline Time Scrubber (click clock or drag rail; zero chunky button) -->
+        <div class="timeline-scrubber cine-beat" style="--beat: 2">
+          <button class="timeline-clock-btn" data-action="p2-crisis" id="btn-p2-crisis" type="button" title="切换晴朗 / 突发细雨">
+            <span id="p2-time-readout" class="time-readout tabular">18:10</span>
+            <span id="p2-weather-label" class="weather-label">晚霞晴朗</span>
+          </button>
+          <input
+            id="p2-time-slider"
+            class="hairline-slider"
+            type="range"
+            min="0"
+            max="100"
+            value="0"
+            aria-label="晚高峰时间轴"
+          />
+        </div>
+      </section>
+
+      <!-- ==================== P3: GLOBAL NETWORK FLOW SOLUTION ==================== -->
+      <section class="slide-overlay" data-slide="2" aria-label="全局网络流破局">
+        <div class="editorial-col p3-col">
+          <h2 class="scene-headline cine-mask" style="--beat: 0">
+            <span class="mask-line">不靠局部抢桌</span>
+            <span class="mask-line">让整条走廊协同呼吸</span>
+          </h2>
+
+          <div class="cinema-tabs cine-beat" style="--beat: 1" role="tablist" aria-label="调度策略对比">
+            <button class="cine-tab" role="tab" aria-selected="false" data-strategy="baseline" type="button">人工基线</button>
+            <button class="cine-tab" role="tab" aria-selected="false" data-strategy="greedy" type="button">局部贪心</button>
+            <button class="cine-tab is-active" role="tab" aria-selected="true" data-strategy="mcmf" type="button">AI 全局最优</button>
+          </div>
+
+          <div class="ledger-grid cine-beat" style="--beat: 2" id="p3-ledger">
+            <div class="ledger-item">
+              <div class="ledger-num tabular" id="p3-m1-val">81.0<span class="ledger-unit">%</span></div>
+              <p class="ledger-label">按时入座率</p>
+              <p class="ledger-delta" id="p3-m1-sub">较基线 +17.8pp（+46 组）</p>
+            </div>
+            <div class="ledger-item">
+              <div class="ledger-num tabular" id="p3-m2-val">48<span class="ledger-unit">组</span></div>
+              <p class="ledger-label">高峰弃单</p>
+              <p class="ledger-delta" id="p3-m2-sub">较基线 -45.5%</p>
+            </div>
+            <div class="ledger-item">
+              <div class="ledger-num tabular" id="p3-m3-val">82.1<span class="ledger-unit">%</span></div>
+              <p class="ledger-label">周边与 B1 利用率</p>
+              <p class="ledger-delta" id="p3-m3-sub">原基线仅 17.0%</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="explode-legend" id="p3-explode-legend" aria-hidden="true">
+          <span>蓝紫暮空</span>
+          <span>花园路街区</span>
+          <span>正弘城双塔</span>
+          <span>裙楼与 3D 巨幕</span>
+          <span>交通银行钟楼</span>
+        </div>
+      </section>
+
+      <!-- ==================== P4: DIGITAL TWIN & HYBRID LIDAR ==================== -->
+      <section class="slide-overlay" data-slide="3" aria-label="三维实景与点云孪生">
+        <div class="p4-head">
+          <h2 class="scene-headline cine-mask" style="--beat: 0">
+            <span class="mask-line">实景与点云，像素级同源孪生</span>
+          </h2>
+        </div>
+
+        <div class="p4-horizon cine-beat" style="--beat: 1">
+          <div class="arch-strip">
+            <div class="arch-item">
+              <div class="arch-num tabular">1.91×0.75<span class="arch-unit">km</span></div>
+              <p class="arch-label">核心区真米制实景</p>
+            </div>
+            <div class="arch-item">
+              <div class="arch-num is-gold tabular">65,000<span class="arch-unit">粒子</span></div>
+              <p class="arch-label">GPU 混合 LiDAR 点云</p>
+            </div>
+            <div class="arch-item">
+              <div class="arch-num is-spare tabular">59.83<span class="arch-unit">fps</span></div>
+              <p class="arch-label">1080p 流畅巡游</p>
+            </div>
+            <div class="arch-item">
+              <div class="arch-num tabular">27.88<span class="arch-unit">MiB</span></div>
+              <p class="arch-label">纯离线单文件交付</p>
+            </div>
+          </div>
+
+          <div class="timeline-scrubber p4-scrubber">
+            <div class="scan-labels">
+              <span class="scan-end">实景三维</span>
+              <span class="scan-end">LiDAR 点云</span>
+            </div>
+            <input
+              id="p4-scan-slider"
+              class="hairline-slider"
+              type="range"
+              min="6"
+              max="94"
+              value="48"
+              aria-label="实景与 LiDAR 点云对比"
+            />
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== P5: 3-TIER TOPOLOGY & 4 NIGHT STRESSORS ==================== -->
+      <section class="slide-overlay" data-slide="4" aria-label="三层立体拓扑与突发应对">
+        <div class="editorial-col p5-col">
+          <h2 class="scene-headline cine-mask" style="--beat: 0">
+            <span class="mask-line">高架、地面、地下</span>
+            <span class="mask-line">三层物理隔离</span>
+          </h2>
+
+          <div class="elevation-stack cine-beat" style="--beat: 1" aria-label="三维高程分层">
+            <div class="elev-row">
+              <div class="elev-alt is-alert tabular">+7.15 m</div>
+              <p class="elev-name">农业路机动车主桥</p>
+            </div>
+            <div class="elev-row">
+              <div class="elev-alt is-gold tabular">0.8 m</div>
+              <p class="elev-name">L0 地面斑马线与沿街门店</p>
+            </div>
+            <div class="elev-row">
+              <div class="elev-alt is-spare tabular">-3.80 m</div>
+              <p class="elev-name">B1 零露天地下通道</p>
+            </div>
+          </div>
+
+          <div class="cinema-tabs p5-events cine-beat" style="--beat: 2" role="tablist" aria-label="晚高峰四类突发情境">
+            <button class="cine-tab is-active" role="tab" aria-selected="true" data-event="drizzle" type="button">18:35 细雨</button>
+            <button class="cine-tab" role="tab" aria-selected="false" data-event="jhClosure" type="button">18:50 封控模拟</button>
+            <button class="cine-tab" role="tab" aria-selected="false" data-event="metroPulse" type="button">19:20 地铁脉冲</button>
+            <button class="cine-tab" role="tab" aria-selected="false" data-event="mallClosing" type="button">21:15 闭店收口</button>
+          </div>
+
+          <div class="ledger-grid p5-ledger cine-beat" style="--beat: 3" id="p5-ledger">
+            <div class="ledger-item">
+              <div class="p5-stat-val tabular" id="p5-k1-val">0.88×</div>
+              <p class="ledger-label" id="p5-k1-lbl">雨天步速衰减</p>
+            </div>
+            <div class="ledger-item">
+              <div class="p5-stat-val tabular" id="p5-k2-val">72%</div>
+              <p class="ledger-label" id="p5-k2-lbl">未带伞零露天</p>
+            </div>
+            <div class="ledger-item">
+              <div class="p5-stat-val tabular" id="p5-k3-val">实时剪枝</div>
+              <p class="ledger-label" id="p5-k3-lbl">耐雨上限过滤</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="explode-legend" id="p5-explode-legend" aria-hidden="true">
+          <span>蓝调暮空</span>
+          <span>雨后广场</span>
+          <span>东侧街区</span>
+          <span>交通银行钟楼</span>
+          <span>前景车流</span>
+        </div>
+      </section>
+
+      <!-- ==================== P6: 18:40 SCARCE-TABLE CAUSAL SWAP ==================== -->
+      <section class="slide-overlay" data-slide="5" aria-label="18:40 稀缺桌置换链">
+        <div class="editorial-col p6-col">
+          <h2 class="scene-headline cine-mask" style="--beat: 0">
+            <span class="mask-line">18:40，雨中仅剩两张空桌</span>
+          </h2>
+
+          <div class="cinema-tabs p6-modes cine-beat" style="--beat: 1" role="tablist" aria-label="调度因果对比">
+            <button class="cine-tab" role="tab" aria-selected="false" data-causal="greedy" type="button">局部贪心</button>
+            <button class="cine-tab is-active" role="tab" aria-selected="true" data-causal="mcmf" type="button">AI 全局置换</button>
+            <button class="cine-tab" role="tab" aria-selected="false" data-causal="counterfactual" type="button">反事实强占</button>
+          </div>
+
+          <div class="causal-diagram cine-beat" style="--beat: 2" id="p6-diagram" data-mode="mcmf">
+            <div class="causal-col">
+              <div class="causal-node" id="p6-node-a">
+                <p class="causal-title">带伞客组</p>
+                <p class="causal-sub">可步行 260 秒雨路</p>
+              </div>
+              <div class="causal-node" id="p6-node-b">
+                <p class="causal-title">未带伞客组</p>
+                <p class="causal-sub">严守 0 秒露天</p>
+              </div>
+            </div>
+
+            <svg class="causal-svg" viewBox="0 0 320 240" aria-label="置换链因果流向图">
+              <defs>
+                <marker id="arr-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#e5be7e" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </marker>
+                <marker id="arr-spare" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#62cfaf" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </marker>
+                <marker id="arr-ivory" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#f3efe7" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </marker>
+                <marker id="arr-alert" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#e8645a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </marker>
+              </defs>
+
+              <!-- Mode 1: Greedy -->
+              <g class="causal-layer" data-layer="greedy">
+                <line class="flow-path" x1="10" y1="52" x2="306" y2="52" stroke="#f3efe7" stroke-width="2" marker-end="url(#arr-ivory)" />
+                <text x="160" y="30" text-anchor="middle" fill="#f3efe7" font-size="14" font-weight="500">先占正弘 B1 室内桌</text>
+                <line x1="10" y1="188" x2="306" y2="188" stroke="#e8645a" stroke-width="2" stroke-dasharray="6 6" opacity="0.88" />
+                <line x1="152" y1="180" x2="168" y2="196" stroke="#e8645a" stroke-width="2.4" stroke-linecap="round" />
+                <line x1="168" y1="180" x2="152" y2="196" stroke="#e8645a" stroke-width="2.4" stroke-linecap="round" />
+                <text x="160" y="222" text-anchor="middle" fill="#e8645a" font-size="14" font-weight="500">露天 173 秒超限 · 弃单</text>
+              </g>
+
+              <!-- Mode 2: AI MCMF Swap -->
+              <g class="causal-layer is-active" data-layer="mcmf">
+                <path class="flow-path is-swap-a" d="M 10 52 C 122 52, 198 188, 306 188" fill="none" stroke="#e5be7e" stroke-width="2.2" marker-end="url(#arr-gold)" />
+                <path class="flow-path is-swap-b" d="M 10 188 C 122 188, 198 52, 306 52" fill="none" stroke="#62cfaf" stroke-width="2.4" marker-end="url(#arr-spare)" />
+                <text x="160" y="22" text-anchor="middle" fill="#62cfaf" font-size="14" font-weight="500">守住正弘 B1（0 秒露天）</text>
+                <text x="160" y="228" text-anchor="middle" fill="#e5be7e" font-size="14" font-weight="500">让渡万达坊（机会成本 0.28）</text>
+              </g>
+
+              <!-- Mode 3: Counterfactual Forced Lock -->
+              <g class="causal-layer" data-layer="counterfactual">
+                <line class="flow-path" x1="10" y1="52" x2="306" y2="52" stroke="#e8645a" stroke-width="2.4" marker-end="url(#arr-alert)" />
+                <text x="160" y="30" text-anchor="middle" fill="#e5be7e" font-size="14" font-weight="500">强制锁给带伞客组</text>
+                <line x1="10" y1="188" x2="306" y2="188" stroke="#e8645a" stroke-width="2" stroke-dasharray="6 6" opacity="0.88" />
+                <line x1="152" y1="180" x2="168" y2="196" stroke="#e8645a" stroke-width="2.4" stroke-linecap="round" />
+                <line x1="168" y1="180" x2="152" y2="196" stroke="#e8645a" stroke-width="2.4" stroke-linecap="round" />
+                <text x="160" y="222" text-anchor="middle" fill="#e8645a" font-size="14" font-weight="500">入座立跌 2 → 1 组</text>
+              </g>
+            </svg>
+
+            <div class="causal-col">
+              <div class="causal-node">
+                <p class="causal-title">正弘 B1</p>
+                <p class="causal-sub">0 秒露天地下桌</p>
+              </div>
+              <div class="causal-node">
+                <p class="causal-title">万达坊</p>
+                <p class="causal-sub">地面步行 173 秒</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="causal-verdict cine-beat" style="--beat: 3" id="p6-verdict" data-mode="mcmf">
+            <div class="verdict-num tabular" id="p6-outcome-num">2<span class="ledger-unit">组</span></div>
+            <p class="verdict-lead" id="p6-outcome-lead">跨客组主动让渡，实现双赢入座</p>
+          </div>
+        </div>
+
+        <div class="explode-legend" id="p6-explode-legend" aria-hidden="true">
+          <span>暮色街区</span>
+          <span>国贸 360 裙楼</span>
+          <span>曲面巨幕</span>
+          <span>广场雕塑</span>
+          <span>步行动线</span>
+        </div>
+      </section>
+
+      <!-- ==================== P7: C-END COMPANION & ZERO-TELEPORT GUARD ==================== -->
+      <section class="slide-overlay" data-slide="6" aria-label="C端随行闭环">
+        <div class="editorial-col p7-col">
+          <h2 class="scene-headline cine-mask" style="--beat: 0">
+            <span class="mask-line">走到一半通道封了</span>
+            <span class="mask-line">原地绕行，绝不瞬移</span>
+          </h2>
+
+          <div class="journey-wire cine-beat" style="--beat: 1" role="tablist" aria-label="C端六步闭环">
+            <div class="wire-rail" aria-hidden="true">
+              <div class="step-track-fill" id="p7-track-fill"></div>
+            </div>
+            <button class="wire-node is-active" role="tab" aria-selected="true" data-step="0" type="button">
+              <span class="wire-dot" aria-hidden="true"></span>
+              <span class="wire-lbl">取号</span>
+            </button>
+            <button class="wire-node" role="tab" aria-selected="false" data-step="1" type="button">
+              <span class="wire-dot" aria-hidden="true"></span>
+              <span class="wire-lbl">推荐</span>
+            </button>
+            <button class="wire-node" role="tab" aria-selected="false" data-step="2" type="button">
+              <span class="wire-dot" aria-hidden="true"></span>
+              <span class="wire-lbl">锁桌</span>
+            </button>
+            <button class="wire-node" role="tab" aria-selected="false" data-step="3" type="button">
+              <span class="wire-dot" aria-hidden="true"></span>
+              <span class="wire-lbl">3D 跟拍</span>
+            </button>
+            <button class="wire-node" role="tab" aria-selected="false" data-step="4" type="button">
+              <span class="wire-dot" aria-hidden="true"></span>
+              <span class="wire-lbl">在途绕行</span>
+            </button>
+            <button class="wire-node" role="tab" aria-selected="false" data-step="5" type="button">
+              <span class="wire-dot" aria-hidden="true"></span>
+              <span class="wire-lbl">核销入座</span>
+            </button>
+          </div>
+
+          <div class="p7-detail cine-beat" style="--beat: 2" id="p7-detail">
+            <h3 class="p7-step-title" id="p7-step-title">按已走米数原地连续重算</h3>
+
+            <div class="ledger-grid p7-specs">
+              <div class="ledger-item">
+                <div class="p7-spec-val tabular" id="p7-s1-val">锁定路段</div>
+                <p class="ledger-label" id="p7-s1-lbl">实时追踪在途位置</p>
+              </div>
+              <div class="ledger-item">
+                <div class="p7-spec-val tabular" id="p7-s2-val">连续接续</div>
+                <p class="ledger-label" id="p7-s2-lbl">按已走弧长平滑绕行</p>
+              </div>
+              <div class="ledger-item">
+                <div class="p7-spec-val tabular" id="p7-s3-val">零瞬移</div>
+                <p class="ledger-label" id="p7-s3-lbl">绝不回跳出发门店</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="explode-legend" id="p7-explode-legend" aria-hidden="true">
+          <span>暮空远景</span>
+          <span>城市天际线</span>
+          <span>国贸 360 双塔</span>
+          <span>花园路前景</span>
+        </div>
+      </section>
+
+      <!-- ==================== P8: CITYWIDE STORE GAINS & SENSITIVITY ==================== -->
+      <section class="slide-overlay" data-slide="7" aria-label="门店增收与多工况实证">
+        <div class="editorial-col p8-col" id="p8-col">
+          <h2 class="scene-headline cine-mask" style="--beat: 0">
+            <span class="mask-line">唤醒整条街区的灯火</span>
+          </h2>
+
+          <div class="cinema-tabs p8-views cine-beat" style="--beat: 1" role="tablist" aria-label="实证视图切换">
+            <button class="cine-tab is-active" role="tab" aria-selected="true" data-p8view="stores" type="button">核心门店增收</button>
+            <button class="cine-tab" role="tab" aria-selected="false" data-p8view="matrix" type="button">10 组多工况稳健性</button>
+          </div>
+
+          <!-- View 1: 6 Key Relay Stores -->
+          <div class="p8-panel cine-beat" style="--beat: 2" id="p8-view-stores">
+            <div class="bar-legend">
+              <span class="bar-legend-item"><span class="legend-tick is-base"></span>人工基线</span>
+              <span class="bar-legend-item"><span class="legend-tick is-ai"></span>AI 全局最优</span>
+              <span class="bar-legend-item"><span class="legend-tick is-b1"></span>B1 零露天承接</span>
+            </div>
+
+            <div class="store-bars">
+              <div class="store-row" style="--row-i: 0">
+                <div class="store-meta">
+                  <p class="store-name">正弘 B1 暖食</p>
+                  <p class="store-role">0 露天地下店</p>
+                </div>
+                <div class="bar-pair">
+                  <div class="bar-line"><span class="bar-fill is-base" style="--w: 1.5%"></span><span class="bar-val tabular">0</span><span class="store-delta is-b1 tabular">0 → 18 组 · 激活闲置</span></div>
+                  <div class="bar-line"><span class="bar-fill is-b1" style="--w: 66%"></span><span class="bar-val is-b1 tabular">18 组</span></div>
+                </div>
+              </div>
+
+              <div class="store-row" style="--row-i: 1">
+                <div class="store-meta">
+                  <p class="store-name">科源路手打面</p>
+                  <p class="store-role">中北快餐承接</p>
+                </div>
+                <div class="bar-pair">
+                  <div class="bar-line"><span class="bar-fill is-base" style="--w: 18%"></span><span class="bar-val tabular">5</span><span class="store-delta is-ai tabular">5 → 16 组 · 3.2×</span></div>
+                  <div class="bar-line"><span class="bar-fill is-ai" style="--w: 58.5%"></span><span class="bar-val is-ai tabular">16 组</span></div>
+                </div>
+              </div>
+
+              <div class="store-row" style="--row-i: 2">
+                <div class="store-meta">
+                  <p class="store-name">万达坊餐吧</p>
+                  <p class="store-role">北段主力承接</p>
+                </div>
+                <div class="bar-pair">
+                  <div class="bar-line"><span class="bar-fill is-base" style="--w: 39.5%"></span><span class="bar-val tabular">11</span><span class="store-delta is-ai tabular">11 → 21 组 · +90.9%</span></div>
+                  <div class="bar-line"><span class="bar-fill is-ai" style="--w: 77%"></span><span class="bar-val is-ai tabular">21 组</span></div>
+                </div>
+              </div>
+
+              <div class="store-row" style="--row-i: 3">
+                <div class="store-meta">
+                  <p class="store-name">丹尼斯餐厅</p>
+                  <p class="store-role">农业路桥北承接</p>
+                </div>
+                <div class="bar-pair">
+                  <div class="bar-line"><span class="bar-fill is-base" style="--w: 43%"></span><span class="bar-val tabular">12</span><span class="store-delta is-ai tabular">12 → 20 组 · +66.7%</span></div>
+                  <div class="bar-line"><span class="bar-fill is-ai" style="--w: 73%"></span><span class="bar-val is-ai tabular">20 组</span></div>
+                </div>
+              </div>
+
+              <div class="store-row" style="--row-i: 4">
+                <div class="store-meta">
+                  <p class="store-name">国贸 B1 简餐</p>
+                  <p class="store-role">南核 0 露天地下店</p>
+                </div>
+                <div class="bar-pair">
+                  <div class="bar-line"><span class="bar-fill is-base" style="--w: 32.5%"></span><span class="bar-val tabular">9</span><span class="store-delta is-b1 tabular">9 → 18 组 · 2.0×</span></div>
+                  <div class="bar-line"><span class="bar-fill is-b1" style="--w: 66%"></span><span class="bar-val is-b1 tabular">18 组</span></div>
+                </div>
+              </div>
+
+              <div class="store-row" style="--row-i: 5">
+                <div class="store-meta">
+                  <p class="store-name">农科夜宵酒馆</p>
+                  <p class="store-role">夜间闭店接力</p>
+                </div>
+                <div class="bar-pair">
+                  <div class="bar-line"><span class="bar-fill is-base" style="--w: 29%"></span><span class="bar-val tabular">8</span><span class="store-delta tabular">8 → 11 组 · 夜间承接</span></div>
+                  <div class="bar-line"><span class="bar-fill is-ai" style="--w: 40.5%"></span><span class="bar-val is-ai tabular">11 组</span></div>
+                </div>
+              </div>
+            </div>
+
+            <p class="p8-kicker tabular">全天总空桌浪费减少 1,315 桌·分钟</p>
+          </div>
+
+          <!-- View 2: 10-Scenario Sensitivity Matrix -->
+          <div class="p8-panel" id="p8-view-matrix" hidden>
+            <table class="matrix-table">
+              <thead>
+                <tr>
+                  <th>参数维度</th>
+                  <th>测试工况</th>
+                  <th class="num-col">人工基线</th>
+                  <th class="num-col">局部贪心</th>
+                  <th class="num-col">AI 全局最优</th>
+                  <th class="num-col">较贪心</th>
+                  <th class="num-col">较基线</th>
+                </tr>
+              </thead>
+              <tbody class="tabular">
+                <tr>
+                  <td class="dim-col">换店意愿</td>
+                  <td>0%（严守零强迫）</td>
+                  <td class="num-col">55.6%</td>
+                  <td class="num-col">55.6%</td>
+                  <td class="num-col">55.6%</td>
+                  <td class="num-col muted-col">0.0 pp</td>
+                  <td class="num-col muted-col">0.0 pp</td>
+                </tr>
+                <tr>
+                  <td class="dim-col">换店意愿</td>
+                  <td>20%</td>
+                  <td class="num-col">63.1%</td>
+                  <td class="num-col">63.1%</td>
+                  <td class="num-col">63.1%</td>
+                  <td class="num-col muted-col">0.0 pp</td>
+                  <td class="num-col muted-col">0.0 pp</td>
+                </tr>
+                <tr>
+                  <td class="dim-col">换店意愿</td>
+                  <td>40%</td>
+                  <td class="num-col">64.1%</td>
+                  <td class="num-col">67.7%</td>
+                  <td class="num-col strong-col">68.2%</td>
+                  <td class="num-col spare-col">+0.5 pp</td>
+                  <td class="num-col gold-col">+4.0 pp</td>
+                </tr>
+                <tr>
+                  <td class="dim-col">换店意愿</td>
+                  <td>60%</td>
+                  <td class="num-col">65.2%</td>
+                  <td class="num-col">76.3%</td>
+                  <td class="num-col strong-col">76.3%</td>
+                  <td class="num-col muted-col">0.0 pp</td>
+                  <td class="num-col gold-col">+11.1 pp</td>
+                </tr>
+                <tr class="is-highlight">
+                  <td class="dim-col">露天耐受</td>
+                  <td>严苛零露天 (0.0×)</td>
+                  <td class="num-col">65.2%</td>
+                  <td class="num-col">71.2%</td>
+                  <td class="num-col gold-col">72.2%</td>
+                  <td class="num-col spare-col">+1.0 pp</td>
+                  <td class="num-col gold-col">+7.1 pp</td>
+                </tr>
+                <tr>
+                  <td class="dim-col">露天耐受</td>
+                  <td>中等耐受 (0.5×)</td>
+                  <td class="num-col">64.6%</td>
+                  <td class="num-col">76.8%</td>
+                  <td class="num-col strong-col">77.3%</td>
+                  <td class="num-col spare-col">+0.5 pp</td>
+                  <td class="num-col gold-col">+12.6 pp</td>
+                </tr>
+                <tr>
+                  <td class="dim-col">露天耐受</td>
+                  <td>标准耐受 (1.0×)</td>
+                  <td class="num-col">64.6%</td>
+                  <td class="num-col">79.8%</td>
+                  <td class="num-col strong-col">80.3%</td>
+                  <td class="num-col spare-col">+0.5 pp</td>
+                  <td class="num-col gold-col">+15.7 pp</td>
+                </tr>
+                <tr>
+                  <td class="dim-col">翻台速度</td>
+                  <td>翻台加快 (-20%)</td>
+                  <td class="num-col">77.8%</td>
+                  <td class="num-col">87.9%</td>
+                  <td class="num-col strong-col">88.4%</td>
+                  <td class="num-col spare-col">+0.5 pp</td>
+                  <td class="num-col gold-col">+10.6 pp</td>
+                </tr>
+                <tr>
+                  <td class="dim-col">翻台速度</td>
+                  <td>标准翻台</td>
+                  <td class="num-col">64.6%</td>
+                  <td class="num-col">79.8%</td>
+                  <td class="num-col strong-col">80.3%</td>
+                  <td class="num-col spare-col">+0.5 pp</td>
+                  <td class="num-col gold-col">+15.7 pp</td>
+                </tr>
+                <tr>
+                  <td class="dim-col">翻台速度</td>
+                  <td>翻台偏慢 (+20%)</td>
+                  <td class="num-col">59.1%</td>
+                  <td class="num-col">72.2%</td>
+                  <td class="num-col strong-col">72.7%</td>
+                  <td class="num-col spare-col">+0.5 pp</td>
+                  <td class="num-col gold-col">+13.6 pp</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="explode-legend" id="p8-explode-legend" aria-hidden="true">
+          <span>蓝调暮空</span>
+          <span>街区与雨后倒影</span>
+          <span>钟楼主体立面</span>
+          <span>鎏金柱廊与钟盘</span>
+          <span>交通银行门廊</span>
+        </div>
+      </section>
+
+      <!-- ==================== P9: ENGINEERING CREDIBILITY & BOUNDARY (RIGHT-ALIGNED SKY TITLE + BOTTOM HORIZON BAND) ==================== -->
+      <section class="slide-overlay" data-slide="8" aria-label="工程可靠与合规边界">
+        <div class="p9-head">
+          <h2 class="scene-headline cine-mask" style="--beat: 0">
+            <span class="mask-line">纯离线确定性求解</span>
+            <span class="mask-line">全链路透明合规</span>
+          </h2>
+        </div>
+
+        <div class="p9-horizon">
+          <div class="p9-grid">
+            <div class="p9-col-trust cine-beat" style="--beat: 1">
+              <div class="trust-block">
+                <h3 class="trust-heading">本地确定性核心算法</h3>
+                <p class="trust-brief">多目标路网搜索 + 整数最小费用最大流，零外部依赖</p>
+              </div>
+
+              <div class="trust-block">
+                <h3 class="trust-heading">AI 辅助工具诚实披露</h3>
+                <p class="trust-brief">素材与烘焙辅助生成，全经代码校验与人工复核</p>
+              </div>
+
+              <div class="trust-block">
+                <h3 class="trust-heading">严守赛道一红线边界</h3>
+                <p class="trust-brief">纯离线仿真配置，不接入真实商业平台与支付</p>
+              </div>
+            </div>
+
+            <div class="p9-col-tests cine-beat" style="--beat: 2">
+              <div class="test-header">
+                <div class="test-score tabular">6 / 6</div>
+                <p class="trust-heading">自动化单元测试全绿</p>
+              </div>
+
+              <ul class="test-list">
+                <li><span class="test-check" aria-hidden="true">✓</span><span>三层高程隔离、封控阻断与营业时间窗全检通过</span></li>
+                <li><span class="test-check" aria-hidden="true">✓</span><span>三策略逐比特可复现，反事实因果验证精确命中</span></li>
+                <li><span class="test-check" aria-hidden="true">✓</span><span>并发锁桌、在途绕行与 10 组敏感性全量守恒</span></li>
+              </ul>
+            </div>
+
+            <div class="p9-col-perf cine-beat" style="--beat: 3">
+              <div class="perf-item">
+                <div class="perf-val is-gold tabular">-84.0<span class="perf-unit">%</span></div>
+                <p class="perf-desc">三维模型轻量化（143.16 → 22.91 MiB）</p>
+              </div>
+              <div class="perf-item">
+                <div class="perf-val is-spare tabular">-67.1<span class="perf-unit">%</span></div>
+                <p class="perf-desc">纯离线单文件交付（84.87 → 27.88 MiB）</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== P10: PURE KEYNOTE FINALE ==================== -->
+      <section class="slide-overlay" data-slide="9" aria-label="终章与真三维沙盘启动">
+        <div class="closing-stage">
+          <h2 class="closing-title cine-mask" style="--beat: 0">
+            <span class="mask-line">让每一座立体商圈</span>
+            <span class="mask-line">在高峰与风雨中从容运转</span>
+          </h2>
+
+          <p class="closing-summary cine-beat" style="--beat: 1">
+            TwinFlow 智巡 · 花园路商圈三维数字孪生调度系统
+          </p>
+
+          <div class="closing-actions cine-beat" style="--beat: 2">
+            <a
+              class="primary-cta"
+              id="btn-launch-twin"
+              href="../新版-Colab升级优化版/商圈漫游-Colab升级版.html"
+              target="_blank"
+              rel="noopener"
+            >
+              进入真三维沙盘演示
+            </a>
+          </div>
+        </div>
+
+        <p class="closing-credit cine-beat" style="--beat: 3">
+          谢谢各位评委 · 河南财经政法大学 没毛病队
+        </p>
+
+        <div class="explode-legend" id="p10-explode-legend" aria-hidden="true">
+          <span>暮光基底</span>
+          <span>金色路网主轴</span>
+          <span>城市建筑肌理</span>
+          <span>国贸 360 枢纽</span>
+          <span>正弘城双塔</span>
+        </div>
+      </section>
+
+      <!-- Whisper-quiet edge progress ticks (right margin; zero text noise) -->
+      <div class="edge-ticks" id="edge-ticks" aria-hidden="true">
+        <button class="edge-tick is-active" type="button" data-goto="0" tabindex="-1"></button>
+        <button class="edge-tick" type="button" data-goto="1" tabindex="-1"></button>
+        <button class="edge-tick" type="button" data-goto="2" tabindex="-1"></button>
+        <button class="edge-tick" type="button" data-goto="3" tabindex="-1"></button>
+        <button class="edge-tick" type="button" data-goto="4" tabindex="-1"></button>
+        <button class="edge-tick" type="button" data-goto="5" tabindex="-1"></button>
+        <button class="edge-tick" type="button" data-goto="6" tabindex="-1"></button>
+        <button class="edge-tick" type="button" data-goto="7" tabindex="-1"></button>
+        <button class="edge-tick" type="button" data-goto="8" tabindex="-1"></button>
+        <button class="edge-tick" type="button" data-goto="9" tabindex="-1"></button>
+      </div>
+
+      <!-- Invisible Presenter & Cinema Dock (Reveals ONLY on bottom-edge hover or H key) -->
+      <div class="dock-hover-zone" id="dock-zone">
+        <div class="studio-dock" id="studio-dock">
+          <button class="dock-btn" data-action="prev" type="button">上一幕</button>
+          <button class="dock-btn" data-action="next" type="button">下一幕</button>
+          <span class="dock-sep"></span>
+          <button class="dock-btn" data-action="toggle-director" id="btn-director" type="button">自动放映 (A)</button>
+          <button class="dock-btn" data-action="toggle-audio" id="btn-audio" type="button">配乐 (S)</button>
+          <span class="dock-sep"></span>
+          <button class="dock-btn" data-action="replay" type="button">重放 (R)</button>
+          <button class="dock-btn" data-action="slide-action" id="btn-slide-action" type="button">互动 (E)</button>
+          <button class="dock-btn" data-action="toggle-explode" id="btn-explode" type="button">拆解 (X)</button>
+          <span class="dock-sep"></span>
+          <button id="timer-pill" class="dock-timer tabular" type="button" title="点击开始或暂停 5 分钟计时">05:00</button>
+          <button class="dock-btn" data-action="toggle-notes" type="button">提词 (N)</button>
+          <button class="dock-btn" data-action="toggle-qa" type="button">答辩 (Q)</button>
+          <button class="dock-btn" data-action="toggle-lite" id="btn-lite" type="button">轻量 (M)</button>
+          <button class="dock-btn" data-action="toggle-fs" type="button">全屏 (F)</button>
+        </div>
+      </div>
+
+      <!-- Speaker Notes Dialog (N — presenter only) -->
+      <div id="notes-drawer" class="presenter-sheet notes-sheet" hidden>
+        <div class="sheet-head">
+          <h3 id="notes-title" class="sheet-title">演讲者提词</h3>
+          <div class="sheet-actions">
+            <button class="dock-btn" data-action="timer-toggle" type="button">开始/暂停</button>
+            <button class="dock-btn" data-action="timer-reset" type="button">重置 5:00</button>
+            <button class="dock-btn" data-action="toggle-notes" type="button">关闭</button>
+          </div>
+        </div>
+        <p id="notes-body" class="sheet-body"></p>
+      </div>
+
+      <!-- Judge Q&A Sheet (Q — presenter only) -->
+      <div id="qa-drawer" class="presenter-sheet qa-sheet" hidden>
+        <div class="sheet-head">
+          <h3 class="sheet-title">评委高频问答速查</h3>
+          <button class="dock-btn" data-action="toggle-qa" type="button">关闭</button>
+        </div>
+        <div id="qa-list" class="qa-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>/*__INLINE_ASSETS__*/</script>
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>
