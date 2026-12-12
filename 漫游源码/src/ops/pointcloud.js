@@ -2,13 +2,12 @@ import * as THREE from 'three';
 import { groundYAt } from './network.js';
 
 const MAX_HEAT_NODES = 16;
-const POINT_COUNT = 65000;
 const TRAIL_POINT_COUNT = 18600;
 const CLOSURE_POINT_COUNT = 2400;
 const SCAN_SECONDS = 0.85;
-const EXCLUDED = /TwinFlow_|步行者|足底接触影|车体|灯面|SkyDome|细雨|湿雾|水膜|动态信号|车流|(?:^|[^a-z])(?:rain|mist|drizzle|sedan|suv|bus|hero)/i;
+const EXCLUDED = /TwinFlow_|步行者|足底接触影|车体|灯面|SkyDome|细雨|雪花|降雪|湿雾|水膜|动态信号|车流|(?:^|[^a-z])(?:rain|mist|drizzle|snow|sedan|suv|bus|hero)/i;
 const INTERIORS = /展厅|橱窗|室内|桌椅|陈列|扶梯|书架|吊灯|踢脚|倒角|座椅|轮胎|内饰|leather|interior|Colab_GI_Carrier/i;
-const LANDMARKS = /双塔|正弘.*塔楼|国贸.*(?:360.*塔|北塔|南塔|塔楼)|钟楼/;
+const LANDMARKS = /双塔|正弘.*塔楼|国贸.*(?:360.*塔|北塔|南塔|塔楼)|钟楼|凯旋|世玺|丹尼斯|招银/;
 const LUMA = new THREE.Vector3(0.2126, 0.7152, 0.0722);
 
 export const BUILDING_HEAT_ZONES = [
@@ -16,9 +15,9 @@ export const BUILDING_HEAT_ZONES = [
     id: 'zhenghong',
     storeIds: ['S01', 'S02', 'S03'],
     primaryStoreId: 'S01',
-    x0: 67, x1: 219, z0: -763, z1: -529, baseY: 0, topY: 189, feather: 3.5,
+    x0: 67, x1: 222, z0: -763, z1: -529, baseY: 0, topY: 189, feather: 3.5,
     sampleCount: 14000,
-    towerSplitY: 36, towerSamples: 9500,
+    towerSplitY: 44.5, towerSamples: 9500,
     towerCenters: [[132, -698], [132, -582]],
     podiumOuter: { xMin: 86, xMax: 194, zMin: -738, zMax: -546, roofY: 30 },
   },
@@ -26,15 +25,15 @@ export const BUILDING_HEAT_ZONES = [
     id: 'S04',
     storeIds: ['S04'],
     primaryStoreId: 'S04',
-    x0: 192, x1: 209, z0: -484, z1: -462, baseY: 0, topY: 22, feather: 2.5,
-    sampleCount: 2000,
+    x0: 103, x1: 222, z0: -495, z1: -403, baseY: 0, topY: 151, feather: 2.5,
+    sampleCount: 6500, towerSplitY: 28, towerSamples: 4700,
   },
   {
     id: 'S05',
     storeIds: ['S05'],
     primaryStoreId: 'S05',
-    x0: 211, x1: 223, z0: -404, z1: -303, baseY: 0, topY: 18, feather: 2.8,
-    sampleCount: 3800,
+    x0: 108, x1: 222, z0: -403, z1: -270, baseY: 0, topY: 151, feather: 2.8,
+    sampleCount: 6500, towerSplitY: 28, towerSamples: 4700,
   },
   {
     id: 'S06',
@@ -61,8 +60,8 @@ export const BUILDING_HEAT_ZONES = [
     id: 'S10',
     storeIds: ['S10'],
     primaryStoreId: 'S10',
-    x0: 284, x1: 355, z0: 234, z1: 362, baseY: 0, topY: 15, feather: 3.0,
-    sampleCount: 4000,
+    x0: 284, x1: 355, z0: 234, z1: 362, baseY: 0, topY: 94, feather: 3.0,
+    sampleCount: 5500, towerSplitY: 33, towerSamples: 3100,
   },
   {
     id: 'guomao_south_tower',
@@ -76,7 +75,7 @@ export const BUILDING_HEAT_ZONES = [
     id: 'guomao_north_tower',
     storeIds: ['S11', 'S12'],
     primaryStoreId: 'S11',
-    x0: 143, x1: 198, z0: 429, z1: 470, baseY: 0, topY: 118, feather: 3.0,
+    x0: 143, x1: 201, z0: 429, z1: 476, baseY: 0, topY: 118, feather: 3.0,
     sampleCount: 3700,
     minTriArea: 0.15,
   },
@@ -84,11 +83,14 @@ export const BUILDING_HEAT_ZONES = [
     id: 'guomao_podium',
     storeIds: ['S11', 'S12'],
     primaryStoreId: 'S11',
-    x0: 14, x1: 224, z0: 474, z1: 686, baseY: 0, topY: 27, feather: 3.5,
+    x0: 14, x1: 224, z0: 474, z1: 686, baseY: 0, topY: 48, feather: 3.5,
     sampleCount: 4800,
     minTriArea: 0.15,
   },
 ];
+
+const POINT_COUNT = BUILDING_HEAT_ZONES.reduce((total, zone) => total + zone.sampleCount,
+  TRAIL_POINT_COUNT + CLOSURE_POINT_COUNT);
 
 function linearColor(hex) {
   const { r, g, b } = new THREE.Color(hex);

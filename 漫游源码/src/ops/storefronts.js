@@ -6,8 +6,8 @@ export const STOREFRONT_POSES = [
   { storeId: 'S01', facade: [179.93, -732.70], yaw: 2.899, arrival: [181.92, -740.74], style: 'native-fascia', width: 5.4, signH: 0.68, signY: 4.905, title: '北核川渝正餐', subtitle: '模拟 · 正弘 1F 北侧沿街 · 营业中', accent: '#f59e0b' },
   { storeId: 'S02', facade: [170.71, -734.98], yaw: 2.899, arrival: [172.0, -740.3], style: 'native-fascia', width: 5.4, signH: 0.68, signY: 4.905, title: '正弘首层轻食', subtitle: '模拟 · 正弘 1F 西侧橱窗 · 营业中', accent: '#38bdf8' },
   { storeId: 'S03', facade: [191.2, -738.8], yaw: 2.899, arrival: [192.4, -743.5], style: 'b1-totem', width: 0.95, signH: 0.96, title: '正弘 B1 暖食 · B1 直达 ↓', subtitle: '模拟 · 地下 B1 扶梯直达', accent: '#34d399' },
-  { storeId: 'S04', facade: [205.30, -467.88], yaw: 1.4243, arrival: [211.5, -467.8], style: 'native-fascia', width: 5.4, signH: 0.64, signY: 3.73, title: '科源路手打面', subtitle: '模拟 · 科源路口南湾 · 营业中', accent: '#f97316' },
-  { storeId: 'S05', facade: [221.21, -355.0], yaw: 1.5758, arrival: [226.5, -355.0], style: 'streetfront', width: 5.9, title: '万达坊特色餐吧', subtitle: '模拟 · 农科北沿街 · 营业中', accent: '#eab308' },
+  { storeId: 'S04', facade: [205.34, -461.6], yaw: Math.PI / 2, arrival: [211.5, -461.6], style: 'streetfront', width: 5.4, title: '科源路手打面', subtitle: '模拟 · 科源路口南湾 · 营业中', accent: '#f97316' },
+  { storeId: 'S05', facade: [220.88, -355.0], yaw: Math.PI / 2, arrival: [225.5, -355.0], style: 'streetfront', width: 5.9, title: '万达坊特色餐吧', subtitle: '模拟 · 农科北沿街 · 营业中', accent: '#eab308' },
   { storeId: 'S06', facade: [206.27, -237.85], yaw: 1.5708, arrival: [213.0, -237.85], style: 'streetfront', width: 5.8, title: '农科西风味馆', subtitle: '模拟 · 农科西沿街 · 营业中', accent: '#fb7185' },
   { storeId: 'S07', facade: [306.0, -245.45], yaw: -3.1378, arrival: [306.0, -251.5], style: 'streetfront', width: 5.9, title: '农科东口简餐', subtitle: '模拟 · 农科路南侧 · 营业中', accent: '#22d3ee' },
   { storeId: 'S08', facade: [326.0, -245.52], yaw: -3.1378, arrival: [326.0, -251.5], style: 'streetfront', width: 5.9, title: '农科夜宵酒馆', subtitle: '模拟 · 农科东段 · 营业中', accent: '#a855f7' },
@@ -73,6 +73,7 @@ const ATLAS_PAD_U = 0.004;
 const ATLAS_PAD_V = 0.004;
 
 const INTERIOR_TILES = {
+  S04: [0, 0],
   S04_BAY1: [0, 0],
   S04_BAY2: [1, 0],
   S05: [2, 0],
@@ -510,8 +511,8 @@ export function getStorePose(storeId, sampleGroundY = null) {
   return resolved;
 }
 
-const WEST_X = 238.5;
-const EAST_X = 263.5;
+const WEST_X = 224;
+const EAST_X = 264;
 const ZHENGHONG_Z = -744.0;
 const NONGKE_Z = -254.0;
 const GUOMAO_Z = 603.5;
@@ -522,32 +523,33 @@ const OUTDOOR_NODES = {
   A02: [205, ZHENGHONG_Z],
   A03: [192.4, ZHENGHONG_Z],
   A04: [276, ZHENGHONG_Z],
-  A05: [WEST_X, -474],
+  A05: [WEST_X, -498],
   A06: [WEST_X, -355],
-  A07W: [WEST_X, NONGKE_Z],
-  A07E: [EAST_X, NONGKE_Z],
-  A07W_B1: [WEST_X, NONGKE_Z],
-  A07E_B1: [EAST_X, NONGKE_Z],
+  // The H and J portals use their L0 and B1 network positions directly.
   A08: [306, NONGKE_Z],
-  A09: [EAST_X, 178.5],
-  A10: [EAST_X, 300],
-  A11: [WEST_X, 379],
+  A09: [264, 178.5],
+  A10: [275, 300],
+  A11: [223, 379],
   A11E: [EAST_X, 379],
   A12: [WEST_X, 345],
   A13: [195, 609],
-  A13E: [EAST_X, 609],
+  A13E: [277, 609],
   A14: [188.8, GUOMAO_Z],
 };
 
 const OUTDOOR_TURNS = {
   E_A01_A02: [[186, -774]],
   E_A01_A03: [[186, -774], [186, ZHENGHONG_Z]],
-  E_A02_A05: [[WEST_X, ZHENGHONG_Z]],
+  E_A02_A05: [[WEST_X, ZHENGHONG_Z], [224, -714], [226.9, -660], [226.9, -583], [224, -515]],
+  E_A06_A07W: [[WEST_X, -250], [222, -250]],
+  E_A09_A10: [[264, 219], [275, 232]],
+  E_A10_A11E: [[275, 362], [266, 370]],
+  E_A07E_A08: [[267, NONGKE_Z]],
   E_A04_A07E: [[EAST_X, ZHENGHONG_Z]],
   // Keep turns outside the bridge pier and clear the line of street trees.
-  E_A11E_A13E: [[EAST_X, 390], [268, 390], [268, 485], [EAST_X, 485]],
-  E_A11_A13: [[WEST_X, 560], [241, 560], [241, 580], [WEST_X, 580], [WEST_X, 609]],
-  E_A13_CROSS_L0: [[WEST_X, 609], [WEST_X, 614], [EAST_X, 614]],
+  E_A11E_A13E: [[EAST_X, 390], [268, 390], [268, 485], [275, 574]],
+  E_A11_A13: [[WEST_X, 431], [228, 482], [231, 560], [231, 585], [231, 609]],
+  E_A13_CROSS_L0: [[231, 609], [231, 614], [277, 614]],
   E_A13_A14: [[195, GUOMAO_Z]],
 };
 

@@ -1,17 +1,16 @@
 import {
   ANCHORS, ANCHOR_MAP, ARRIVAL_END_SEC, LOAD_PRESETS, LOCK_HOLD_SEC,
   OBJECTIVE_PRESETS, SIM_START_SEC, STORES, STORE_MAP, STRATEGIES,
-  formatSimClock, simSecToEnvKey,
+  WEATHER_LABELS, formatSimClock, isPrecipitating, simSecToEnvKey,
 } from './scenarios.js';
 import { EDGE_MAP, groundYAt, isEdgeOpen } from './network.js';
-import { buildRoutePolyline3D, findBestRoute } from './routing.js';
+import { buildRoutePolyline3D, findBestRoute, outdoorExclusion } from './routing.js';
 import { getEnvAtTime } from './simulation.js';
 import {
   escapeHtml,
   exportOfflineHtmlReport, renderCopilotHtml, renderLedgerHtml,
 } from './report.js';
 
-const WEATHER = { clear: '晴朗', wet: '雨后', drizzle: '细雨' };
 const ENV_TIMES = [59400, 65400, 67800, 77400];
 const SPEEDS = [[1, 1], [10, 60], [60, 300]];
 const GUIDE_SPEEDS = [1, 4, 8];
@@ -56,7 +55,7 @@ const interpolate = (a, b, mix) => a + (b - a) * mix;
 /**
  * UI entry point. All hooks are synchronous; the engine client dispatch is asynchronous.
  * focusWorldPoint({ x, y, z, radius, name, kind })   kind: 'store' | 'anchor' | 'route'
- * setEnvTimeAndWeather(simSec, weatherKey)           weatherKey: 'clear' | 'wet' | 'drizzle'
+ * setEnvTimeAndWeather(simSec, weatherKey)           weatherKey: 'clear' | 'wet' | 'drizzle' | 'snow'
  * setPointCloudMode(enabled), setForceCinema(flag), isPointCloudEffectivelyActive()
  * syncOverlay({ snapshot, strategyId, simSec, events, overrides, focusedId })
  * setSwapShowcase(showcaseOrNull, active, frameCamera), setHighlightedRoute(routeOrNull, label)
@@ -165,6 +164,12 @@ export function createOpsController({ engineClient, hooks = {} }) {
     }
   }
 
+  function eventEnabled(id) {
+    const { events, overrides } = snapshot.config;
+    if (id === 'drizzle' && overrides.weatherOverride != null) return overrides.weatherOverride === 'drizzle';
+    return events[id].enabled;
+  }
+
   function renderClock() {
     const { weather } = environment();
     const clock = formatSimClock(simSec);
@@ -176,14 +181,15 @@ export function createOpsController({ engineClient, hooks = {} }) {
     ui.opsTimeSlider.style.background = `linear-gradient(to right, var(--ops-blue) 0% ${progress}, #e0e3e7 ${progress} 100%)`;
     for (const { button, sec } of timelineTicks) button.classList.toggle('is-passed', simSec >= sec);
     for (const { button, id, timeLabel } of eventChips) {
-      const { enabled, timeSec } = snapshot.config.events[id];
+      const { timeSec } = snapshot.config.events[id];
+      const enabled = eventEnabled(id);
       const triggered = enabled && simSec >= timeSec;
       button.classList.toggle('is-triggered', triggered);
       button.classList.toggle('is-armed', enabled && !triggered);
       button.classList.toggle('is-off', !enabled);
       setText(timeLabel, `${triggered ? '✓ ' : ''}${formatSimClock(timeSec)}`);
     }
-    setText(ui.opsEnvLabel, WEATHER[weather]);
+    setText(ui.opsEnvLabel, WEATHER_LABELS[weather]);
     const timeKey = Math.round(simSecToEnvKey(simSec));
     for (const button of nodes(ui.opsEnvPopover, '[data-time]')) pressed(button, Number(button.dataset.time) === timeKey);
     for (const button of nodes(ui.opsEnvPopover, '[data-weather]')) pressed(button, button.dataset.weather === weather);
@@ -232,7 +238,7 @@ export function createOpsController({ engineClient, hooks = {} }) {
 
   function renderConfig() {
     for (const { button, id } of eventChips) {
-      const { enabled } = snapshot.config.events[id];
+      const enabled = eventEnabled(id);
       active(button, enabled);
       pressed(button, enabled);
     }
@@ -325,21 +331,20 @@ export function createOpsController({ engineClient, hooks = {} }) {
   function renderShowcase(frameCamera = false) {
     ui.opsSwapBox.hidden = false;
     setText(ui.opsSwapBox.querySelector('.ops-swap-title > span'),
-      `置换链证明 · 快照 ${formatSimClock(showcase.nowSec)} ${WEATHER[showcase.weather]}`);
+      `置换链证明 · 快照 ${formatSimClock(showcase.nowSec)} ${WEATHER_LABELS[showcase.weather]}`);
     ui.opsSwapBox.querySelector('.ops-swap-title > span').title = '固定的复现快照，不随时间轴变化';
     const { greedy, mcmf, bExclusions } = showcase;
     const delta = mcmf.onTimeCount - greedy.onTimeCount;
     const rainExclusion = bExclusions.find(({ storeId, reasonCode }) =>
       storeId === 'S05' && reasonCode === 'RAIN_LIMIT_EXCEEDED');
-    const outdoorSec = rainExclusion?.reasonDetail.match(/雨中露天 (\d+) 秒/)?.[1];
     const rows = [
       ['G_SHOW_A', '客组 A（带伞·耐露天）'],
       ['G_SHOW_B', '客组 B（未带伞·0 露天）'],
     ].map(([id, label]) => `<div class="ops-swap-row">
       <strong>${escapeHtml(label)}</strong>
       <div>贪心 ${escapeHtml(greedy.assignments[id]?.storeName ?? '未分配')} → 全局 ${escapeHtml(mcmf.assignments[id]?.storeName ?? '未分配')}</div>
-      ${id === 'G_SHOW_B' && outdoorSec != null
-        ? `<span class="ops-badge is-warn ops-swap-exclusion">万达坊 · 雨中露天 ${escapeHtml(outdoorSec)} 秒 &gt; 0 秒上限</span>`
+      ${id === 'G_SHOW_B' && rainExclusion
+        ? `<span class="ops-badge is-warn ops-swap-exclusion">万达坊 · ${escapeHtml(rainExclusion.reasonDetail)}</span>`
         : ''}
     </div>`).join('');
     ui.opsSwapSummary.innerHTML = `<div class="ops-kv-row ops-swap-kpi tnum">
@@ -521,8 +526,7 @@ export function createOpsController({ engineClient, hooks = {} }) {
       overLimit.findIndex((other) => other.storeId === offer.storeId) === index,
     ).map((offer) => ({
       storeName: offer.storeName,
-      reasonLabel: '雨中露天超限',
-      reasonDetail: `雨中露天 ${offer.outdoorSec} 秒 > 本组上限 ${outdoorLimit} 秒`,
+      ...outdoorExclusion(environment().weather, offer.outdoorSec, outdoorLimit),
     }));
     return { ...nextQuote, offers, excludedStores: [...nextQuote.excludedStores, ...excluded] };
   }
@@ -755,8 +759,9 @@ export function createOpsController({ engineClient, hooks = {} }) {
     const nowSec = liveNow();
     const { events, overrides } = snapshot.config;
     const env = environment(nowSec);
-    if (env.weather !== 'drizzle' || !env.netState.jhClosed) {
-      const nextOverrides = { ...overrides, weatherOverride: 'drizzle', jhClosedOverride: true };
+    if (!isPrecipitating(env.weather) || !env.netState.jhClosed) {
+      const weatherOverride = isPrecipitating(env.weather) ? env.weather : 'drizzle';
+      const nextOverrides = { ...overrides, weatherOverride, jhClosedOverride: true };
       await setConfig({ overrides: nextOverrides });
     }
     const result = await dispatch('LIVE_TRIGGER_REROUTE', {
@@ -890,6 +895,10 @@ export function createOpsController({ engineClient, hooks = {} }) {
     });
     onClick(ui.opsEnvBtn, () => toggleEnv(ui.opsEnvPopover.hidden));
     onClick(ui.opsEnvPopover, (event) => {
+      if (event.target.closest('#jumps .locs button') && window.matchMedia('(max-width: 670px)').matches) {
+        toggleEnv(false);
+        if (role === 'B') collapse(true);
+      }
       const time = event.target.closest('[data-time]');
       if (time) {
         setPlaying(false);
@@ -938,7 +947,7 @@ export function createOpsController({ engineClient, hooks = {} }) {
           setClock(events[id].timeSec);
           return;
         }
-        const patch = { events: { ...events, [id]: { ...events[id], enabled: !events[id].enabled } } };
+        const patch = { events: { ...events, [id]: { ...events[id], enabled: !eventEnabled(id) } } };
         if (id === 'drizzle' && overrides.weatherOverride != null) patch.overrides = { weatherOverride: null };
         if (id === 'jhClosure' && overrides.jhClosedOverride != null) patch.overrides = { jhClosedOverride: null };
         await setConfig(patch);

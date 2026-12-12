@@ -10,6 +10,7 @@ import {
   STORES,
   STORE_MAP,
   getStoreSchedule,
+  isPrecipitating,
 } from './scenarios.js';
 import { EXCLUSION_REASONS, findBestRoute } from './routing.js';
 
@@ -118,7 +119,7 @@ export function generateCandidatesForParty({
         storeId: store.id,
         storeName: store.shortName,
         reasonCode: route.reasonCode,
-        reasonLabel: EXCLUSION_REASONS[route.reasonCode]?.label || '路径不可达',
+        reasonLabel: route.reasonLabel || EXCLUSION_REASONS[route.reasonCode]?.label || '路径不可达',
         reasonDetail: route.reasonDetail,
       });
       continue;
@@ -184,9 +185,9 @@ export function generateCandidatesForParty({
 
       const w = objective.weights;
       const secCost = w.w * normWait + w.e * normOutdoor + w.p * normPref + w.r * normChurn;
-      // 跨窗期权成本（仅 AI 全局策略感知）：细雨时带伞/耐露天客组占用 0 露天稀缺桌位会产生稀缺机会成本
+      // 跨窗期权成本（仅 AI 全局策略感知）：雨雪时带伞/耐露天客组占用 0 露天稀缺桌位会产生稀缺机会成本
       const scarceOpportunityPenalty =
-        store.isZeroOutdoorScarce && weather === 'drizzle' && party.maxOutdoorSec >= 120 ? 0.28 : 0;
+        store.isZeroOutdoorScarce && isPrecipitating(weather) && party.maxOutdoorSec >= 120 ? 0.28 : 0;
 
       feasibleOffers.push({
         offerKey: `${party.id}->${token.id}`,

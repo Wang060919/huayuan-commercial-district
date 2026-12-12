@@ -154,6 +154,7 @@ function addWallWash(T,material) {
         // setbacks readable at the opposite kerb as well as from a balcony or the roof.
         float terrace=exp(-abs(height-41.88)*3.9)*.32+exp(-abs(height-45.58)*3.8)*.87
                      +exp(-abs(height-49.13)*4.0)*.83+exp(-abs(height-54.78)*4.8)*.37;
+        flux+=vec3(.35,.071,.041)*smoothstep(41.5,43.,height)*(1.-smoothstep(52.,55.,height));
         flux+=vec3(1.,.245,.169)*terrace*(.34+.66*max(0.,dot(worldN,vec3(-.52,-.15,-.75))));
         // Compact integrated warm-white facade washers below the row of high arched windows.
         float topZone=smoothstep(33.36,34.00,height)*(1.-smoothstep(40.84,41.72,height));
@@ -256,7 +257,7 @@ export function addBankLighting(T, asset, scene, { deferDetail = false } = {}) {
       const id=m.name;
       if(/冰蓝钟盘|钟面底|透光钟面/.test(id)){
         m.color.set(0x5caee6);
-        m.emissive.setRGB(.18,.46,.72);
+        m.emissive.setRGB(.36,.45,.55);
         m.emissiveIntensity=1.15;m.roughness=.40;m.metalness=.08;m.userData.mirrorEmitter=true;
       }else if(/深色钟针|钟针黑|针芯/.test(id)){
         m.color.set(0x212629);m.emissive.set(0);m.emissiveIntensity=0;m.roughness=.38;m.metalness=.48;m.userData.mirrorOccluder=true;

@@ -10,10 +10,13 @@ const output = path.resolve(process.argv[3] || path.join(folder, '效果预览')
 const width = Number(process.argv[4] || 3840);
 const shots = [
   ['north', '正弘城建筑近景', 7.33],
+  ['facade', '正弘城转角幕墙', 2.5],
   ['entry', '正弘城入口广场', 2.5],
+  ['dongfeng', '东风路站F口', 2.5],
   ['bank', '交通银行钟楼近景', 2.5],
   ['bankReflection', '交通银行雨后倒影', 2.5],
   ['south', '国贸360建筑全景', 24.25],
+  ['guomaoEast', '国贸360花园路侧', 2.5],
   ['corner', '国贸360街角近景', 20.25],
   ['all', '商圈蓝调鸟瞰', 16.3],
 ];
@@ -28,7 +31,7 @@ const details = [
 ];
 
 async function contactSheet(browser,page){
-  await page.addStyleTag({content:'.credit{display:none!important}'});
+  const hideCredit = await page.addStyleTag({content:'.credit{display:none!important}'});
   const panels=[];
   for(const [title,eye,aim,fov] of details){
     await page.evaluate(args=>window.renderDetail(...args),[eye,aim,fov]);
@@ -64,14 +67,14 @@ async function contactSheet(browser,page){
     const dir=path.join(output,'细节对照');
     await fs.mkdir(dir,{recursive:true});
     await fs.writeFile(path.join(dir,'建筑构造细节.jpg'),Buffer.from(data,'base64'));
-  }finally{await board.close();}
+  }finally{await board.close(); await hideCredit.evaluate(el => el.remove());}
 }
 
 async function capture() {
   await fs.mkdir(output, { recursive: true });
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN,
-    args: ['--disable-dev-shm-usage', '--use-gl=angle', process.platform==='win32'?'--use-angle=d3d11':'--use-angle=gl'],
+    args: ['--disable-dev-shm-usage', '--enable-gpu', '--use-gl=angle', process.platform==='win32'?'--use-angle=d3d11':'--use-angle=gl'],
   });
   try {
     const page = await browser.newPage({
@@ -93,12 +96,39 @@ async function capture() {
     await page.goto(pathToFileURL(path.join(folder, htmlFile)).href + '?film=1');
     await page.waitForFunction(() => window.modelReady, null, { timeout: 150000 });
     await page.addStyleTag({content:'header,.lower,.hint,.pins,.veil,.line{display:none!important}'});
-    for (const [key, name, time] of shots) {
+    async function shoot(key, name, time) {
       await page.evaluate(([id, t]) => window.renderStill(id, t), [key,time]);
       await page.screenshot({path:path.join(output, name+'.jpg'), type:'jpeg', quality:96});
       console.log(key, name);
     }
+    for (const shot of shots) await shoot(...shot);
     await contactSheet(browser,page);
+    async function setWeather(time, key) {
+      await page.evaluate(([time, key]) => {
+        document.querySelector('[data-time="' + time + '"]').click();
+        document.querySelector('[data-weather="' + key + '"]').click();
+      }, [time, key]);
+      // Both the lighting and precipitation transitions run for 1200 ms.
+      await page.waitForTimeout(1500);
+    }
+    await setWeather(0, 'clear');
+    await shoot('guomaoAerial', '国贸360北区俯瞰', 2.5);
+    await shoot('guomaoArc', '国贸360内街弧屏', 2.5);
+    await shoot('dennis', '丹尼斯与农业路高架', 2.5);
+    await shoot('kaixuan', '凯旋广场双塔日景', 2.5);
+    await shoot('guanhutun', '关虎屯站H口', 2.5);
+    await setWeather(2, 'clear');
+    await shoot('skyline', '花园路天际线', 2.5);
+    await shoot('kaixuan', '凯旋广场双塔蓝调', 2.5);
+    await shoot('shixi', '东风路西段', 2.5);
+    await shoot('shixiStreet', '东风路沿街橱窗', 2.5);
+    await shoot('wanda', '万达坊沿街入口', 2.5);
+    await setWeather(3, 'drizzle');
+    await shoot('streetCorner', '正弘城街面仰视·雨夜', 2.5);
+    await setWeather(2, 'snow');
+    await shoot('facade', '正弘城转角幕墙·雪天', 2.5);
+    await shoot('entry', '正弘城入口广场·雪天', 2.5);
+    await shoot('bank', '交通银行钟楼·雪天', 2.5);
     if (errors.length) throw new Error(errors.join('\n'));
   } finally {
     await browser.close();

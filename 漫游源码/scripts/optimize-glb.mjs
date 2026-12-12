@@ -12,6 +12,18 @@ import { dedup, prune, draco } from '@gltf-transform/functions';
 import draco3d from 'draco3dgltf';
 import { optimizeCar } from './optimize-car.mjs';
 import { fitShowroom } from './showroom.mjs';
+import { refineBank } from './bank-detail.mjs';
+import { closeJunction } from './junction.mjs';
+import { refineGuomao } from './guomao-detail.mjs';
+import { rebuildZhenghong } from './zh-facade.mjs';
+import { clearReplacementSites } from './replacement-sites.mjs';
+import { buildPromenades } from './promenades.mjs';
+import { cleanCollapsedFaces, POSITION_BITS } from './mesh-quality.mjs';
+import { buildShixi } from './shixi.mjs';
+import { buildGuanhutun } from './guanhutun.mjs';
+import { buildKaixuan } from './kaixuan.mjs';
+import { buildDennis } from './dennis.mjs';
+import { viewports } from '../src/tour.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -273,6 +285,17 @@ async function main() {
   const dedupedTextures = deduplicateTexturesByHash(doc);
   const nodeStats = cleanupSceneNodes(doc);
   fitShowroom(root);
+  rebuildZhenghong(doc);
+  refineBank(doc);
+  refineGuomao(doc);
+  if (root.listNodes().some(n => n.getName() === "Colab_GI_Carrier")) {
+    clearReplacementSites(doc);
+    buildShixi(doc);
+    await buildKaixuan(doc);
+    await buildDennis(doc);
+    buildPromenades(doc);
+    buildGuanhutun(doc);
+  }
 
   let strippedTangents = 0;
   let strippedTexcoords = 0;
@@ -280,7 +303,7 @@ async function main() {
     const isShowroomCarMesh = nodeStats.showroomMeshes.has(mesh);
     for (const prim of mesh.listPrimitives()) {
       const mat = prim.getMaterial();
-      if (prim.getAttribute('TANGENT')) {
+      if (prim.getAttribute('TANGENT') && !mat?.getNormalTexture()) {
         prim.setAttribute('TANGENT', null);
         strippedTangents++;
       }
@@ -307,6 +330,8 @@ async function main() {
     }
   }
 
+  closeJunction(doc);
+  console.log('清理量化前后退化三角面', cleanCollapsedFaces(doc));
   await doc.transform(
     dedup({
       keepUniqueNames: true,
@@ -325,6 +350,16 @@ async function main() {
     }),
   );
 
+  // This optional master keeps the source precision and image formats for
+  // DCC editing. Never write into, or overwrite, the archived input.
+  if (process.env.TWINFLOW_MASTER) {
+    const masterDir = resolve(process.env.TWINFLOW_MASTER);
+    const master = join(masterDir, 'district-source.glb');
+    if (master === inputPath || master === outputPath) throw Error('母版路径冲突');
+    await writeFile(master, await io.writeBinary(doc), {flag: 'wx'});
+    await writeFile(join(masterDir, 'viewports.json'), JSON.stringify(viewports, null, 2), {flag: 'wx'});
+  }
+
   const webpStats = await convertTexturesToWebP(doc);
 
   await doc.transform(
@@ -332,9 +367,9 @@ async function main() {
       method: 'edgebreaker',
       encodeSpeed: 0,
       decodeSpeed: 7,
-      quantizePosition: 13,
-      quantizeNormal: 8,
-      quantizeTexcoord: 11,
+      quantizePosition: POSITION_BITS,
+      quantizeNormal: 10,
+      quantizeTexcoord: 14,
       quantizeGeneric: 10,
     }),
   );

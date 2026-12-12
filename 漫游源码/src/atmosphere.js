@@ -10,10 +10,13 @@ import { createCityFringeStepper } from './city-fringe.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { OutputShader } from 'three/addons/shaders/OutputShader.js';
 import { times, skies } from './environment.js';
+import { rainCoverUniforms } from './wet-reflections.js';
+import { bindSnowCaps } from './snow.js';
 
 // Linear scene radiance. The far-ground shader and dome share the same continuous atmosphere.
 const airScattering = `
-uniform vec3 westSun;
+uniform vec3 westSun, uSnowAir, uSnowLight;
+uniform float uCitySnow;
 ${skies.map(key => 'uniform vec3 air_'+key+';').join('\n')}
 vec3 airLight(vec3 d){
  float y=d.y;
@@ -27,7 +30,8 @@ vec3 airLight(vec3 d){
  air=mix(air,air_zenith,smoothstep(.20,.96,y));
  air+=ribbon*west*air_ribbon;
  // The lower hemisphere approaches exactly the same value from underneath.
- return mix(air,air_below,smoothstep(.0,.28,-y));
+ air=mix(air,air_below,smoothstep(.0,.28,-y));
+ return mix(air,uSnowAir*(1.-.48*smoothstep(0.,.85,y)),uCitySnow*.83);
 }`;
 const skyFunctions = airScattering + `
 float skyHash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
@@ -47,6 +51,8 @@ vec3 radiance(vec3 d){
  float lobe=max(0.,dot(d,normalize(westSun)));
  air+=air_corona*pow(lobe,44.)*smoothstep(.0,.1,y);
  air+=air_disc*smoothstep(.99983,.99997,lobe)*(1.-strand*.68);
+ vec3 overcast=uSnowAir*(.9+.31*(mass-.5)-.49*smoothstep(0.,.85,y));
+ air=mix(air,overcast,uCitySnow*smoothstep(0.,.054,y)*(.64+.36*smoothstep(.78,.99,lobe)));
  return air;
 }`;
 function skySphere(uniforms) {
@@ -70,14 +76,21 @@ function skySphere(uniforms) {
   return s;
 }
 export function setupAtmosphere(renderer, scene) {
-  const uniforms = { westSun: { value: new THREE.Vector3() } };
+  const cover = rainCoverUniforms(THREE,scene);
+  const uniforms = {
+    westSun: { value: new THREE.Vector3() },
+    uCitySnow: cover.snow, uSnowLight: cover.powder,
+    uSnowAir: { value: new THREE.Vector3() },
+  };
   for (const key of skies) uniforms['air_'+key] = { value: new THREE.Vector3() };
   const sky = skySphere(uniforms), bakeScene = new THREE.Scene();
-  const horizon = Math.hypot(1050,368), scratch = new THREE.Vector3();
+  const defaultAzimuth = 180 + THREE.MathUtils.radToDeg(Math.atan2(368,1050));
+  const scratch = new THREE.Vector3();
   function setSky(a,b,f) {
     for (const key of skies) uniforms['air_'+key].value.fromArray(a[key]).lerp(scratch.fromArray(b[key]),f);
     const altitude = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(a.elevation,b.elevation,f));
-    uniforms.westSun.value.set(-1050,horizon*Math.tan(altitude),-368).normalize();
+    const azimuth = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(a.azimuth ?? defaultAzimuth,b.azimuth ?? defaultAzimuth,f));
+    uniforms.westSun.value.set(Math.cos(azimuth),Math.tan(altitude),Math.sin(azimuth)).normalize();
   }
   bakeScene.add(sky.clone());
   let generator = null;
@@ -127,10 +140,14 @@ export function setupAtmosphere(renderer, scene) {
     const baker = getPMREMGenerator();
     if (!baker) return;
     const time = times[index];
+    // Keep cached light probes independent of the weather when first visited.
+    const snow = cover.snow.value;
+    cover.snow.value = 0;
     setSky(time, time, 0);
     try {
       maps[index] = baker.fromScene(bakeScene, .026, .1, 12000, { size: 256 }).texture;
     } finally {
+      cover.snow.value = snow;
       const i = Math.floor(skyPosition);
       setSky(times[i], times[Math.min(i + 1, times.length - 1)], skyPosition - i);
     }
@@ -270,7 +287,7 @@ export function setupAtmosphere(renderer, scene) {
       if (material?.onBeforeCompile && material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) {
         material.userData.hasCustomCompile = true;
       }
-      addHeightFog(material,uniforms);
+      addHeightFog(material,uniforms,cover);
       if (!material.isMeshStandardMaterial) return;
       const previous=material.onBeforeCompile, key=material.customProgramCacheKey();
       const alwaysLit = material.userData.landmarkEmitter === 'media' || material.userData.daylightSignal;
@@ -287,6 +304,13 @@ export function setupAtmosphere(renderer, scene) {
           .replace('#include <lights_physical_fragment>', 'totalEmissiveRadiance*=uEmissiveGain;\n#include <lights_physical_fragment>');
       };
       material.customProgramCacheKey = () => key + '|district-v3';
+    },
+    setSnow(amount) {
+      cover.snow.value = amount;
+      const day = Math.max(0,1-night.value);
+      const glow = 1 - Math.min(1, Math.abs(1-night.value)*4);
+      uniforms.uSnowAir.value.set(.042+.68*day+.049*glow, .064+.76*day+.061*glow, .115+.79*day+.086*glow);
+      cover.powder.value.set(.119+.50*day+.067*glow,.155+.53*day+.078*glow,.229+.54*day+.081*glow);
     },
     setTime(position) {
       const i=Math.floor(position), j=Math.min(i+1,3), f=position-i;
@@ -316,7 +340,7 @@ export function setupAtmosphere(renderer, scene) {
   return api;
 }
 // Integrate exp(-height/H) along the view ray on top of Three's exponential distance fog.
-function addHeightFog(material,uniforms) {
+function addHeightFog(material,uniforms,cover) {
   if (
     !material?.fog ||
     material.isShaderMaterial ||
@@ -324,6 +348,8 @@ function addHeightFog(material,uniforms) {
   )
     return;
   material.userData.heightFog = true;
+  const cap = material.isMeshStandardMaterial && !material.transparent &&
+    !material.userData.pavementReceiver && !material.userData.bloom && !material.userData.noSnow;
   const previous = material.onBeforeCompile,
     previousKey = material.customProgramCacheKey.bind(material);
   const signature = previousKey();
@@ -343,14 +369,21 @@ function addHeightFog(material,uniforms) {
         float dh=h1-h0;
         float column=abs(dh)<.001?exp(-.5*(h0+h1)):(exp(-h0)-exp(-h1))/dh;
         float tau=fogDensity*max(metres-65.,0.)*(.47+.53*column);
+        float highView=smoothstep(105.,620.,cameraPosition.y);
+        tau*=1.-.63*highView*uCitySnow;
         float airOpacity=1.-exp(-tau*tau);
+        // Fine suspended snow obscures the far blocks first, including in
+        // street-level views that otherwise have a 65 m fog-free radius.
+        float snowPath = max(0.,metres-8.) * (.3+.7*column);
+        airOpacity=1.-(1.-airOpacity)*exp(-mix(.0023,.00010,highView)*snowPath*uCitySnow);
         float farFeather=smoothstep(4400.,7500.,metres);
         float highHaze=smoothstep(250.,750.,cameraPosition.y)*(1.-smoothstep(.02,.30,abs(ray.y)));
         vec3 haze=mix(airLight(ray),air_haze,.28*highHaze);
         gl_FragColor.rgb=mix(gl_FragColor.rgb,haze,max(airOpacity,farFeather));
       #endif`);
+    if (cap) bindSnowCaps(shader,cover);
   };
-  material.customProgramCacheKey = () => signature + '|twin-directional-air-v2';
+  material.customProgramCacheKey = () => signature + '|twin-directional-air-v3' + (cap ? '|snow-cap' : '');
   material.needsUpdate = true;
 }
 class HalfGTAO extends GTAOPass {

@@ -1,3 +1,4 @@
+import { addDongfengExit } from './dongfeng-exit.js';
 import { roadLayout } from './road-layout.js';
 import { bindWetSurface, ensureRainTexture } from './wet-reflections.js';
 
@@ -207,7 +208,15 @@ export function addRoads(T, asset, scene, { deferDetail = false } = {}) {
     m.bumpScale = road ? 0.012 : 0.007;
     m.normalMap = sampledMaps[3];
     m.normalScale.multiplyScalar(road ? 0.66 : 0.55);
-    if (!old.map) m.color.setRGB(0.83, 0.87, 0.9);
+    if (!old.map) {
+      // A 145/143/137 sRGB stone map already carries the average grey. Normalize
+      // that bias while retaining the original granite colours and border inlays.
+      if (road) m.color.setRGB(.83,.87,.9);
+      else {
+        const grey = new T.Color(0x918f89);
+        m.color.setRGB(old.color.r / grey.r, old.color.g / grey.g, old.color.b / grey.b);
+      }
+    }
     if (!old.userData.wetUpgraded) {
       bindWetSurface(T, targetScene, m, road, Boolean(old.userData.pavementForecourt));
     }
@@ -230,9 +239,20 @@ export function addRoads(T, asset, scene, { deferDetail = false } = {}) {
       let changed = false;
       const replaced = current.map((old) => {
         if (!old) return old;
+        // Keep the paint's own albedo and use the same rain film on both
+        // sides of every stripe, including the centre of the intersection.
+        if (old.name === '路口 · 防滑斑马线' || old.name === '车道标线') {
+          old.userData.pavementReceiver = true;
+          old.userData.pavementRoad = true;
+          if (!deferDetail && !old.userData.wetUpgraded) {
+            bindWetSurface(T, scene, old, true);
+            old.userData.wetUpgraded = true;
+          }
+          return old;
+        }
         const road = ['road', 'artery', 'bridge'].includes(old.name);
         const owner = (ob.name || '') + ' ' + (ob.parent?.name || '');
-        const stone =
+        const stone = /^(花园路铺装 · 细凿面花岗石|世玺 · 沿街花岗石铺装)/.test(old.name) ||
           /广场.*花岗|北广场.*花岗|细粒花岗石|人行广场石材|广场嵌带/.test(old.name) &&
           /广场|铺装|铺地|步道|排水|通廊|缘石坡道/.test(owner) && !/屋面/.test(owner);
         if (!road && !stone) return old;
@@ -357,18 +377,6 @@ export function addRoads(T, asset, scene, { deferDetail = false } = {}) {
       emissiveIntensity: 2.0,
     }),
     chrome = mk(0x6d8284, 0.32, 0.66);
-  const clear = mk(0x9dbbb9, 0.17, 0.3, {
-      transparent: true,
-      opacity: 0.32,
-      depthWrite: false,
-      side: T.DoubleSide,
-    }),
-    metroRoof = mk(0x76a1aa, 0.28, 0.43, {
-      transparent: true,
-      opacity: 0.58,
-      depthWrite: false,
-      side: T.DoubleSide,
-    });
   const lens = [0xd33838, 0xd59c35, 0x53c57c].map((c) =>
       mk(c, 0.23, 0.12, { emissive: c, emissiveIntensity: 0.76 }),
     ),
@@ -407,8 +415,10 @@ export function addRoads(T, asset, scene, { deferDetail = false } = {}) {
     h,
     z - Math.sin(a) * l + Math.cos(a) * d,
   ];
-  for (const [x, z, a, L, k] of roadLayout.paint)
+  for (const [x, z, a, L, k] of roadLayout.paint) {
+    if (x > 229 && x < 259 && Math.abs(z + 235) < 3.1) continue;
     place(cube, paint[k], x, 0.802, z, k ? 0.135 : 0.123, 0.013, L, a);
+  }
   function arrowMap(kind) {
     const c = document.createElement('canvas');
     c.width = 128;
@@ -482,8 +492,26 @@ export function addRoads(T, asset, scene, { deferDetail = false } = {}) {
       place(kerb, stone, x, 0.48, z, 1, 1, l, a);
   }
   const medianPaver = mk(0x79796e, 0.91, 0.04);
+  // Median openings and pedestrian stripes are baked with the asphalt in junction.mjs.
+  const shrub = new T.IcosahedronGeometry(1,0);
+  const foliage = [mk(0x49602f,.87,.02), mk(0x405d39,.88,.02)];
+  let hedgeIndex = 0;
   for (const [x, z, a, l, width] of roadLayout.rail) {
+    if (Math.abs(z + 235) < 3) continue;
     place(cube, medianPaver, x, 0.308, z, width, 0.748, l + 0.008, a);
+    if (width > 3.3 && z > -720 && z < 593) {
+      for (const side of [-1,1]) {
+        const offset = side * (width*.5 - .69);
+        const [bx,,bz] = pos(x,z,a,offset,0,0);
+        place(cube,stone,bx,.75,bz,.94,.22,l-.022,a);
+        for (let j=0; j<6; j++) {
+          const [px,,pz] = pos(x,z,a,offset,(j-2.5)*l/6,0);
+          const i = hedgeIndex++;
+          place(shrub,foliage[(i+Math.floor(i/8))%2],px,.914,pz,
+            .51+.06*Math.cos(i),.27+.071*Math.sin(i*1.6),.58,a+i*.83);
+        }
+      }
+    }
     for (const h of [1.15, 1.49])
       beam(
         steel,
@@ -556,80 +584,10 @@ export function addRoads(T, asset, scene, { deferDetail = false } = {}) {
       }
     }
   }
-  const signWidth = 512, signRowHeight = 64;
-  const signAtlas = document.createElement('canvas');
-  signAtlas.width = signWidth;
-  signAtlas.height = signRowHeight * roadLayout.subway.length;
-  const signContext = signAtlas.getContext('2d');
-  signContext.font = 'bold 35px "Microsoft YaHei",sans-serif';
-  signContext.textAlign = 'center';
-  signContext.textBaseline = 'middle';
-  for (const [row, [, , , name, ref]] of roadLayout.subway.entries()) {
-    const y = row * signRowHeight;
-    const g = signContext;
-    g.fillStyle = '#264059';
-    g.fillRect(0, y, signWidth, signRowHeight);
-    g.fillStyle = '#d44846';
-    g.fillRect(0, y, 12, signRowHeight);
-    g.fillStyle = '#e6f1f0';
-    g.fillText(name + '  ' + ref + '口', 261, y + 32.5, 481);
-  }
-  const signTexture = new T.CanvasTexture(signAtlas);
-  signTexture.colorSpace = T.SRGBColorSpace;
-  const signMaterial = mk(0xffffff, 0.51, 0.1, {
-    map: signTexture,
-    emissive: 0x5b6768,
-    emissiveMap: signTexture,
-    emissiveIntensity: 0.51,
-  });
-  for (const [row, [x, z, a]] of roadLayout.subway.entries()) {
-    const H = 3.62,
-      W = 3.29,
-      L = 7.84,
-      f = (l, d, h) => pos(x, z, a, l, d, h);
-    place(cube, stone, x, 0.63, z, W + 0.12, 0.48, L + 0.18, a);
-    place(cube, dark, x, 0.878, z, W - 0.38, 0.03, L - 0.35, a);
-    for (let k = 0; k < 12; k++) {
-      const p = f(0, -3.36 + 0.455 * k, 1.13 - 0.02 * k);
-      place(cube, iron, p[0], p[1], p[2], W - 0.6, 0.095, 0.475, a);
-      const q = f(0, -3.53 + 0.455 * k, 1.188 - 0.02 * k);
-      place(cube, steel, q[0], q[1], q[2], W - 0.62, 0.019, 0.038, a);
-    }
-    for (const side of [-1, 1]) {
-      for (const t of [-3.6, -1.22, 1.2, 3.6])
-        beam(steel, f(side * 1.48, t, 0.9), f(side * 1.48, t, H + 0.09), 0.112);
-      const q = f(side * 1.49, 0, 1.74);
-      place(cube, clear, q[0], q[1], q[2], 0.055, 1.63, L - 0.39, a);
-      beam(steel, f(side * 1.5, -3.74, 2.57), f(side * 1.5, 3.74, 2.57), 0.086);
-      const mid = f(side * 0.8, 0, H + 0.11);
-      place(cube, metroRoof, mid[0], mid[1], mid[2], W * 0.5, 0.119, L, a);
-      beam(
-        steel,
-        f(side * 1.65, -3.92, H + 0.14),
-        f(side * 1.65, 3.92, H + 0.14),
-        0.12,
-      );
-    }
-    for (const d of [-3.86, -1.92, 0, 1.92, 3.86])
-      beam(chrome, f(-1.64, d, H + 0.18), f(1.64, d, H + 0.18), 0.102);
-    const q = f(0, -3.87, H - 0.22);
-    place(cube, iron, q[0], q[1], q[2], W, 0.46, 0.13, a);
-    const panel = new T.PlaneGeometry(3.07, 0.44);
-    const uv = panel.attributes.uv;
-    const vMin = 1 - ((row + 1) * signRowHeight - 0.5) / signAtlas.height;
-    const vMax = 1 - (row * signRowHeight + 0.5) / signAtlas.height;
-    for (let i = 0; i < uv.count; i++) {
-      uv.setY(i, uv.getY(i) * (vMax - vMin) + vMin);
-    }
-    for (const end of [-1, 1]) {
-      const sign = new T.Mesh(panel, signMaterial);
-      sign.userData.detailTier = 'micro';
-      const c = f(0, end * 3.96, H - 0.22);
-      sign.position.set(...c);
-      sign.rotation.y = a + (end < 0 ? Math.PI : 0);
-      group.add(sign);
-      const b = f(0, 3.87 * end, H - 0.22);
-      place(cube, iron, b[0], b[1], b[2], W, 0.46, 0.13, a);
+  // The other three portals are static GLB geometry shared with Blender.
+  for (const [x, z, , station, ref] of roadLayout.subway) {
+    if (station === '东风路' && ref === 'F') {
+      addDongfengExit(T, group, x, z, { mk, place, beam, pos, cacheGeom, cube, steel, dark, iron });
     }
   }
 
@@ -644,7 +602,7 @@ export function addRoads(T, asset, scene, { deferDetail = false } = {}) {
     group.add(mesh);
   }
   group.userData.provenance =
-    '道路与地铁口参考 OSM 现有几何。车道箭头、灯控、护栏与罩棚形制为可视化推定。';
+    '道路与地铁口参考 OSM 现有几何。东风路 F 口参考 2026 年 11 月启用照片。车道箭头、灯控、护栏与其余罩棚形制为可视化推定。';
     setRoadLights(latestNight);
     onAdded?.(group);
     return group;

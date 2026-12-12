@@ -288,7 +288,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   grid-template-columns: repeat(4, 1fr);
   gap: 4px;
 }
-.env-group[aria-label="天气"] { grid-template-columns: repeat(3, 1fr); }
 .env-group button {
   display: grid;
   place-content: center;
@@ -329,8 +328,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   margin-top: 6px;
   display: grid;
   gap: 2px;
-  max-height: 220px;
+  max-height: min(322px, max(110px, calc(100vh - 385px)));
   overflow-y: auto;
+}
+.jumpmenu .locs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
 }
 .jumpmenu button {
   border: 0;
@@ -1156,4 +1160,32 @@ body.film .ops-restore-clean { display: none !important; }
 @media (max-width: 1150px) {
   .ops-panel { max-height: calc(100vh - 188px); }
   .ops-legend { bottom: 66px; }
+}
+
+/* Keep the camera and weather controls reachable at narrow viewport widths. */
+@media (max-width: 900px) {
+  .ops-topbar { gap: 5px; padding: 0 8px; }
+  .ops-top-left, .ops-top-right { gap: 4px; }
+  .ops-topbar .ops-sep { display: none; }
+  .ops-tool-btn { padding: 0 6px; }
+  .ops-seg-btn { padding: 0 7px; }
+  #opsCleanBtn span, .ops-mode-split { display: none; }
+  .ops-popover { max-height: calc(100dvh - 78px); overflow-y: auto; }
+}
+@media (max-width: 670px) {
+  .ops-topbar { height: auto; flex-wrap: wrap; padding: 6px 8px; }
+  .ops-top-left { flex-basis: 100%; gap: 10px; }
+  .ops-search { flex: 1; min-width: 0; }
+  .ops-search-results { left: auto; right: 0; max-width: calc(100vw - 44px); z-index: 50; }
+  .ops-tool-btn { min-width: 32px; justify-content: center; }
+  .ops-seg-btn { gap: 4px; font-size: 12px; padding: 0 5px; }
+  .ops-top-right { gap: 2px; }
+  .ops-popover { width: min(316px, calc(100vw - 36px)); max-height: calc(100dvh - 116px); }
+  .ops-panel { top: 104px; max-height: min(42dvh, calc(100dvh - 180px)); }
+  .ops-legend { max-width: calc(100vw - 24px); overflow-x: auto; }
+  .jumpmenu { max-height: min(320px, max(110px, calc(100dvh - 445px))); }
+}
+@media (max-width: 365px) {
+  .ops-seg-btn svg { display: none; }
+  .ops-tool-btn { padding: 0 4px; }
 }

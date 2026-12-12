@@ -8,6 +8,97 @@ const viewports = {
     aim: [210, 73, -673],
     fov: 43,
   },
+  facade: {
+    title: '正弘城 · 转角幕墙',
+    desc: '花园路与东风路 · 玻璃连廊与入口广场',
+    eye: [263, 16, -809],
+    aim: [200, 21, -722],
+    fov: 35,
+  },
+  streetCorner: {
+    title: '正弘城 · 街面仰视',
+    desc: '花园路望向入口广场 · 转角连廊与红色雕塑',
+    eye: [238.6, 2.35, -741],
+    aim: [213, 17.65, -728.4],
+    fov: 80,
+  },
+  dongfeng: {
+    title: '东风路站 F 口',
+    desc: '郑州地铁 2 号线、8 号线换乘站',
+    eye: [136.65, 2.6, -808],
+    aim: [132.1, 2.64, -819],
+    fov: 37,
+  },
+  guanhutun: {
+    title: '关虎屯站 · H 口',
+    desc: '农科路口西侧 · 站名灯箱与入口台阶',
+    eye: [225.9, 2.12, -241.4],
+    aim: [222, 2.42, -232.4],
+    fov: 39,
+  },
+  shixiStreet: {
+    title: '东风路 · 沿街橱窗',
+    desc: '东风路南侧 · 玻璃橱窗与入口雨棚',
+    eye: [24, 2.25, -803],
+    aim: [-11, 5, -777],
+    fov: 51,
+  },
+  skyline: {
+    title: '花园路天际线',
+    desc: '东风路沿花园路南望 · 正弘城与凯旋双塔',
+    eye: [375, 59, -870],
+    aim: [192, 74, -653],
+    fov: 53.5,
+  },
+  shixi: {
+    title: '东风路西段',
+    desc: '正弘城西侧 · 世玺中心沿街组团',
+    eye: [165, 61, -877],
+    aim: [-15, 57, -751],
+    fov: 49,
+  },
+  kaixuan: {
+    title: '凯旋广场',
+    desc: '弧面双塔与万达坊商业裙楼',
+    eye: [386, 82, -613],
+    aim: [178, 68, -395],
+    fov: 44,
+  },
+  wanda: {
+    title: '万达坊街面',
+    desc: '沿花园路望向转角媒体墙与退台',
+    eye: [257, 3.6, -362],
+    aim: [213, 11, -372],
+    fov: 47,
+  },
+  dennis: {
+    title: '丹尼斯花园店',
+    desc: '农业路高架与丹尼斯街角立面',
+    eye: [195, 4, 428],
+    aim: [299, 44, 350],
+    fov: 52,
+  },
+  guomaoAerial: {
+    title: '国贸 360 俯瞰',
+    desc: '北区、招银大厦与花园路沿街广场',
+    eye: [311.7373, 98.5326, 372.5178],
+    aim: [189.9525, 11.2159, 510],
+    fov: 33.1154,
+  },
+  guomaoArc: {
+    title: '国贸 360 弧屏',
+    desc: '内街入口与沿街橱窗',
+    eye: [221.7, 3.25, 540],
+    aim: [207.8, 10.6, 560.8],
+    fov: 57,
+  },
+  guomaoEast: {
+    title: '国贸 360 · 花园路侧',
+    desc: '北区玻璃幕墙与街角竖屏',
+    eye: [285, 37, 448],
+    aim: [199, 34, 535],
+    fov: 52,
+  },
   entry: {
     title: '正弘城入口广场',
     desc: '公共艺术《Between Heaven and Earth》',
@@ -99,6 +190,31 @@ const shots = [
     fov: 94,
   },
   {
+    id: 'skyline', len: 4.6,
+    from: [375, 59, -870], to: [352, 59, -868],
+    look: [192, 74, -653], endLook: [181, 74, -643], fov: 55,
+  },
+  {
+    id: 'shixi', len: 3.9,
+    from: [165, 61, -877], to: [156, 56, -879],
+    look: [-15, 57, -751], endLook: [-15, 58, -752], fov: 49,
+  },
+  {
+    id: 'kaixuan', len: 4.6,
+    from: [386, 82, -613], to: [401, 77, -586],
+    look: [178, 68, -395], endLook: [178, 69, -391], fov: 44,
+  },
+  {
+    id: 'wanda', len: 3.7,
+    from: [257, 3.6, -362], to: [257, 4.1, -370],
+    look: [213, 11, -372], endLook: [213, 11, -378], fov: 47,
+  },
+  {
+    id: 'dennis', len: 3.9,
+    from: [195, 4, 428], to: [202, 4.3, 426],
+    look: [299, 44, 350], endLook: [298, 44, 349], fov: 55,
+  },
+  {
     id: 'all',
     len: 3.5,
     from: [1610, 1250, 970],
@@ -106,6 +222,16 @@ const shots = [
     look: [5, 14, -14],
     endLook: [5, 16, -16],
     fov: 40,
+  },
+  {
+    id: 'guomaoAerial', len: 4.6,
+    from: [313, 99, 372], to: [325, 92, 391],
+    look: [190, 11, 510], endLook: [190, 13, 511], fov: 34,
+  },
+  {
+    id: 'guomaoArc', len: 3.9,
+    from: [221.7, 3.25, 540], to: [221.1, 3.7, 543],
+    look: [207.8, 10.6, 560.8], endLook: [209.4, 11.3, 561], fov: 59,
   },
   {
     id: 'corner',
@@ -269,7 +395,22 @@ function portraitSubject(id, eye, aim, fov, aspect) {
   };
 }
 function pose(id, eye, aim, fov, cinematic) {
-  if (innerWidth / innerHeight < 0.86 && id !== 'all') {
+  // Pulling a curbside camera back along its ray hits the facing block
+  // or the ground. Widen the lens and keep the eye in the open street.
+  const aspect = innerWidth / innerHeight;
+  if (['kaixuan', 'shixi', 'shixiStreet', 'skyline', 'wanda', 'guomaoAerial', 'guomaoArc', 'dennis'].includes(id)) {
+    const k = 1 - THREE.MathUtils.smoothstep(aspect, .49, 1.38);
+    const pad = id === 'guomaoAerial' || id === 'skyline' ? 36 : id === 'dennis' ? 9 : 22;
+    return { eye, aim, fov: fov + pad * k };
+  }
+  if (id === 'streetCorner' || id === 'dongfeng' || id === 'guanhutun' || id === 'guomaoEast') {
+    const k = 1 - THREE.MathUtils.smoothstep(aspect, 0.54, 1.25);
+    if (id === 'streetCorner') return { eye, aim: aim.lerp(vec([213, 17, -730.1]), k), fov: fov + 6 * k };
+    if (id === 'guomaoEast') return { eye, aim: aim.lerp(vec([199, 33, 515]), k), fov: fov + 29 * k };
+    const fit = THREE.MathUtils.radToDeg(2 * Math.atan(0.45 / aspect));
+    return { eye, aim, fov: THREE.MathUtils.clamp(fit, fov, 98) };
+  }
+  if (aspect < 0.86 && id !== 'all') {
     const portrait = portraitSubject(
       id,
       eye,

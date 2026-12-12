@@ -1,8 +1,9 @@
 /**
- * @fileoverview 分层有向图上的（到达时间 × 雨中露天秒数）多目标非支配路径搜索与可解释排除诊断。
+ * @fileoverview 分层有向图上的（到达时间 × 雨雪露天秒数）多目标非支配路径搜索与可解释排除诊断。
  */
 
 import { ADJACENCY, EDGE_MAP, NETWORK_NODES, isEdgeOpen, sampleEdgePose } from './network.js';
+import { isPrecipitating } from './scenarios.js';
 
 export const EXCLUSION_REASONS = {
   CORRIDOR_CLOSED: { code: 'CORRIDOR_CLOSED', label: '通道封闭/未核验' },
@@ -27,8 +28,18 @@ function cloneRoute(route) {
   return clone;
 }
 
+// Keep the public reason code stable for all weather-dependent exposure limits.
+export function outdoorExclusion(weather, seconds, limit) {
+  const exposure = weather === 'snow' ? '雪中露天' : '雨中露天';
+  return {
+    reasonCode: 'RAIN_LIMIT_EXCEEDED',
+    reasonLabel: exposure + '超限',
+    reasonDetail: `${exposure} ${seconds} 秒 > 本组上限 ${limit} 秒`,
+  };
+}
+
 function speedFactorForWeather(weather) {
-  if (weather === 'drizzle') return 0.88;
+  if (isPrecipitating(weather)) return 0.88;
   if (weather === 'wet') return 0.96;
   return 1.0;
 }
@@ -39,7 +50,7 @@ function evaluateEdgeCost(edge, effSpeed, weather) {
   const openWalkSec = Math.round(walkSec * (edge.openRatio ?? 1));
   const openSignalSec = (edge.openRatio ?? 1) > 0.7 ? Math.round((edge.signalWaitSec || 0) * edge.openRatio) : 0;
   const openAirSec = openWalkSec + openSignalSec;
-  const outdoorSec = weather === 'drizzle' ? openAirSec : 0;
+  const outdoorSec = isPrecipitating(weather) ? openAirSec : 0;
   const outdoorM = Math.round(edge.lengthM * (edge.openRatio ?? 1));
   return { totalSec, outdoorSec, openAirSec, outdoorM, walkSec };
 }
@@ -143,7 +154,7 @@ export function findBestRoute({
   transit = null,
 }) {
   const effSpeed = Math.max(0.6, walkSpeedMps * speedFactorForWeather(weather));
-  const outdoorLimit = zeroOutdoorOnRain && weather === 'drizzle' ? 0 : maxOutdoorSec;
+  const outdoorLimit = zeroOutdoorOnRain && isPrecipitating(weather) ? 0 : maxOutdoorSec;
 
   const args = { fromNodeId, toNodeId, weather, netState, effSpeed, maxWalkSec, outdoorLimit, needsAccessible, transit };
   if (transit) return solveRoute(args);
@@ -222,8 +233,7 @@ function solveRoute({
   if (relaxedRain) {
     return {
       feasible: false,
-      reasonCode: 'RAIN_LIMIT_EXCEEDED',
-      reasonDetail: `雨中露天 ${relaxedRain.outdoorSec} 秒 > 本组上限 ${outdoorLimit} 秒`,
+      ...outdoorExclusion(weather, relaxedRain.outdoorSec, outdoorLimit),
       diagnostic: relaxedRain,
     };
   }

@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { createSnowfall } from './snow.js';
 
 // Only the seeds are uploaded. Wind, fall and camera-relative wrapping run on the GPU.
 const COVER_LAYER = 29;
@@ -6,6 +7,7 @@ export function createWeather(scene, washers, cover) {
   const rain = {value:0}, night = {value:1}, clock = {value:0};
   // Top-down roof height map: drops below a roof/arcade/canopy are hidden (filled by setCoverage).
   const {coverMap, coverRect, coverDepth} = cover ?? {coverMap:{value:null}, coverRect:{value:new T.Vector4()}, coverDepth:{value:new T.Vector3()}};
+  const snowfall = createSnowfall(scene, {coverMap, coverRect, coverDepth}, clock, night);
   const streak = new T.ShaderMaterial({
     transparent:true, depthWrite:false, side:T.DoubleSide, forceSinglePass:true, toneMapped:false,
     uniforms:{rain,night,clock,coverMap,coverRect,coverDepth},
@@ -106,11 +108,13 @@ export function createWeather(scene, washers, cover) {
       coverRect.value.set(box.min.x,box.max.z,1/size.x,1/size.z);
       coverDepth.value.set(camera.position.y-near,far-near,1);
     },
-    update(seconds,amount,nightFactor,priming=false) {
+    update(seconds,amount,nightFactor,priming=false,snow=0) {
+      snowfall.update(snow);
       clock.value=seconds; rain.value=amount; night.value=nightFactor;
       drops.visible=priming || amount>0;
       if(mist) mist.visible=priming || (amount>0 && nightFactor>0);
     },
+    get snowCount(){return snowfall.count;},
     get count(){return drops.visible ? drops.count : 0;},
     get coverage(){return coverMap.value ? {width:coverMap.value.image.width,height:coverMap.value.image.height,enabled:coverDepth.value.z>.5,rect:coverRect.value.toArray(),depth:coverDepth.value.toArray()} : null;},
     set coverageEnabled(flag){if(coverMap.value) coverDepth.value.z=flag?1:0;},

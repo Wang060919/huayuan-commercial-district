@@ -14,6 +14,11 @@ export const SETTLE_END_SEC = 23 * 3600 + 25 * 60; // 84300
 export const ON_TIME_LIMIT_SEC = 25 * 60;     // 1500s (25 分钟主指标阈值)
 export const LOCK_HOLD_SEC = 22 * 60;         // 锁桌最晚核销宽限 22 分钟
 
+export const WEATHER_LABELS = { clear: '晴朗', wet: '雨后', drizzle: '细雨', snow: '雪天' };
+
+// 雪天沿用细雨的模拟步速、露天暴露和稀缺室内桌位规则。
+export const isPrecipitating = (weather) => weather === 'drizzle' || weather === 'snow';
+
 /** 三档默认仿真负荷 */
 export const LOAD_PRESETS = {
   180: { id: 180, label: '180 组 · 常规晚高峰', totalParties: 180 },
@@ -81,8 +86,8 @@ export const OBJECTIVE_PRESETS = {
   },
   zero_rain: {
     id: 'zero_rain',
-    label: '雨天零露天优先',
-    desc: '细雨状态下新推荐严格过滤任何露天路段，保护未带伞及老人/亲子客组。',
+    label: '雨雪零露天优先',
+    desc: '雨雪状态下新推荐严格过滤任何露天路段，保护未带伞及老人/亲子客组。',
     weights: { w: 0.30, e: 0.05, p: 0.20, r: 0.20, f: 0.25 },
     zeroOutdoorOnRain: true,
     qBonus: 1.70,

@@ -51,6 +51,8 @@ export function addLandmarkFinishes(THREE, asset, scene) {
   function category(node, material) {
     const id = material.name || '',
       mesh = node.name || '';
+    if (id === '正弘光庭 · 北立面主标识') return 'letters';
+    if (id.startsWith('国贸礼幕') && /城市竖屏|城市弧屏|商业横屏|商场标牌/.test(id)) return 'plazaLED';
     if (id.startsWith('国贸V4')) return null;
     if (id.startsWith('正弘V4')) {
       if (/暖白办公间|浅琥珀办公间|高管层廊厅/.test(id)) return 'officeBack';
@@ -184,9 +186,10 @@ export function addLandmarkFinishes(THREE, asset, scene) {
       }
     } else if (kind === 'sculpture') {
       m.clearcoat = 1;
-      m.clearcoatRoughness = 0.08;
-      m.metalness = 0.35;
-      m.roughness = 0.08;
+      m.clearcoatRoughness = 0.15;
+      m.metalness = 0.26;
+      m.roughness = 0.19;
+      m.emissive.copy(m.color).multiplyScalar(.104);
       m.envMapIntensity = 1.14;
       m.specularIntensity = 1.0;
     } else if (kind === 'alloy') {
@@ -206,10 +209,12 @@ export function addLandmarkFinishes(THREE, asset, scene) {
           0.2126 * m.emissive.r + 0.7152 * m.emissive.g + 0.0722 * m.emissive.b;
         if (luminance > 0.001) m.emissive.multiplyScalar(0.79 / luminance);
       } else m.emissive.setRGB(1, 0.78, 0.48);
-      m.emissiveIntensity = 1.52;
+      const northLogo = ename === '正弘光庭 · 北立面主标识';
+      if (northLogo) m.emissive.setRGB(1, .95, .86);
+      m.emissiveIntensity = northLogo ? 1.16 : 1.52;
       m.userData.bloom = true;
       // The light source is the acrylic face of the letter. Its brushed metal return stays dark.
-      m.color.multiplyScalar(.14);m.roughness=.63;m.metalness=.04;
+      m.color.multiplyScalar(northLogo ? .48 : .14);m.roughness=.63;m.metalness=.04;
       if (m.isMeshPhysicalMaterial) { m.clearcoat=.018;m.clearcoatRoughness=.52;m.specularIntensity=.12; }
       const faceVec = new THREE.Vector3(...(signFace === 'north' ? [0.24035, 0, -0.97065] : [0, 0, 1]));
       const useFaceVal = { value: signFace ? 1 : 0 };
@@ -227,6 +232,11 @@ export function addLandmarkFinishes(THREE, asset, scene) {
             #include <opaque_fragment>`);
       };
       m.customProgramCacheKey = () => 'brushed-sign-returns-v2';
+    } else if (kind === 'plazaLED') {
+      // Keep text legible in the blue-hour exposure and damp reflected glare.
+      m.roughness = .62;
+      m.metalness = 0;
+      m.emissiveIntensity = Math.min(.65, m.emissiveIntensity);
     } else if (kind === 'printedSign') {
       m.emissive.setRGB(1, 1, 1);
       m.emissiveIntensity = 1.6;
@@ -430,14 +440,14 @@ export function addLandmarkFinishes(THREE, asset, scene) {
     [222.2, 0.78, -741.0],
     [218.2, 4.6, -737.6],
     0xffbd8d,
-    62,
+    83,
   );
   uplight(
     '入口雕塑 · 轮廓提亮',
     [215.3, 0.78, -736.0],
     [219.4, 5.1, -737.8],
     0xffd8c6,
-    40,
+    57,
   );
   pool('雕塑铺地反光', 219.7, 0.541, -738.0, 3.35, 2.45, 0xe77e66, 0.091);
   const canopy = new THREE.Vector3(213.842, 0, -724.05),

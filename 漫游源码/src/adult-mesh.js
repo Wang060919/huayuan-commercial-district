@@ -7,7 +7,7 @@ export const palettes = [
   [0xa38d71,0x87755f,0x44454b,0x352e2a,0xab826d,0x352b26,0x917e65],
 ];
 
-export function adultMesh(style = 0, phase = 0, effort = 0) {
+export function adultMesh(style = 0, phase = 0, effort = 0, umbrella = false) {
   const points = [], faces = [], finishes = [];
   const tau = 2 * Math.PI;
   const { sin, cos } = Math;
@@ -126,8 +126,14 @@ export function adultMesh(style = 0, phase = 0, effort = 0) {
       [.881,.092,.096,.086*side,-.013,2]
     ],8,leg);
     ankles.push(...points.slice(legStart,legStart+16).map(p=>p[1]));
-    const armAngle=-.38*wave*side;
+    const armAngle=umbrella && side>0 ? 0 : -.38*wave*side;
     function arm([x,h,z]) {
+      if (umbrella && side>0 && h<1.14) {
+        // Flex the forearm towards the grip while the other arm swings.
+        const bend=1.91, dh=h-1.14;
+        return [x*breadth,1.14+dh*cos(bend)+(z+.022)*sin(bend),
+          -.022-dh*sin(bend)+(z+.022)*cos(bend)];
+      }
       const dh=h-1.386;
       return [x*breadth,1.386+dh*cos(armAngle)+z*sin(armAngle),-dh*sin(armAngle)+z*cos(armAngle)];
     }
@@ -139,6 +145,17 @@ export function adultMesh(style = 0, phase = 0, effort = 0) {
       [1.272,.065,.072,side*.217,-.010,0], [1.364,.068,.079,side*.198,.003,0],
       [1.407,.047,.062,side*.185,0,0], [1.424,.022,.029,side*.174,.002,0]
     ],8,arm);
+  }
+  if (umbrella) {
+    // Keep the grip, ferrule and scalloped fabric on the same animated rig.
+    const cx=.238*breadth, cz=.196;
+    const tilt=([x,y,z])=>[x-.073*(y-1.28),y,z-.129*(y-1.28)];
+    loft([[1.19,.019,.019,cx,cz,3],[1.365,.019,.019,cx,cz,3],
+      [1.368,.008,.008,cx,cz,5],[2.15,.008,.008,cx,cz,5]],8,tilt);
+    loft([[1.843,.573,.573,cx,cz,3],[1.858,.574,.574,cx,cz,3],
+      [1.987,.463,.463,cx,cz,7],[2.064,.28,.28,cx,cz,7],
+      [2.109,.044,.044,cx,cz,7],[2.12,.014,.014,cx,cz,5]],32,tilt,
+      ([x,y,z],row,a)=>[x,y+(row<3?.012:0)*(1-cos(a*8)),z]);
   }
   const clearance=Math.min(...ankles);
   for (const p of points) p[1]-=clearance;

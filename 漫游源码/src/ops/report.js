@@ -1,4 +1,4 @@
-import { formatSimClock, OBJECTIVE_PRESETS, STRATEGIES } from './scenarios.js';
+import { formatSimClock, OBJECTIVE_PRESETS, STRATEGIES, WEATHER_LABELS } from './scenarios.js';
 
 const filters = {
   all: '全部', diverted: '已分流', abandoned: '弃单', ontime: '按时',
@@ -58,9 +58,13 @@ export function describeCounterfactual(counterfactual) {
 export function renderCopilotHtml({ summary, strategyId, showcase, counterfactual, sensitivity }) {
   const { config, suite } = summary;
   const { mcmfVsBaselinePp, mcmfVsGreedyPp } = suite.deltas;
+  const weather = config.overrides?.weatherOverride;
   const activeEvents = Object.entries(config.events)
-    .filter(([, event]) => event.enabled)
+    .filter(([id, event]) => event.enabled && !(id === 'drizzle' && weather != null))
     .map(([id, event]) => eventEffects[id] ?? event.title);
+  if (weather != null) activeEvents.unshift(weather === 'snow'
+    ? '雪天沿用细雨的 0.88 倍步速和露天上限'
+    : `全天${WEATHER_LABELS[weather]}`);
   const hasSwap = showcase?.diffChains.length > 0;
   return `<section class="ops-step-box">
     <div class="ops-kv-row"><strong>调度诊断</strong><span class="ops-badge is-blue">${escapeHtml(STRATEGIES[strategyId].label)}</span></div>
@@ -102,7 +106,7 @@ function ledgerTable(rows) {
   return table(['客组', '原店 → 目标', '取号', '入座', '总耗时', '步行', '露天', '结果', '事件 / 排除因素'], rows.map((row) => [
     row.partyId, `${row.originStoreName} → ${row.targetStoreName ?? '—'}`, clock(row.firstTicketSec),
     clock(row.seatedAtSec), mins(row.waitFromFirstSec), mins(row.walkSec), `${row.outdoorSec} 秒`,
-    ledgerStatus(row)[0], [...row.eventTags, ...row.excludedReasons.map((reason) =>
+    ledgerStatus(row)[0], [...row.eventTags.map((tag) => WEATHER_LABELS[tag] ?? tag), ...row.excludedReasons.map((reason) =>
       `${reason.storeName}：${reason.reasonLabel}（${reason.reasonDetail}）`)].join('；') || '—',
   ]));
 }
@@ -141,7 +145,8 @@ th{background:#f8f9fa;color:#3c4043}tr:hover td{background:#f8f9fa}
 <p>种子 ${escapeHtml(seed)} · 基础需求 ${escapeHtml(totalParties)} 组 · 实际 ${suite.mcmf.kpis.totalParties} 组 · ${escapeHtml(OBJECTIVE_PRESETS[objectiveId].label)}（${escapeHtml(objectiveId)}）</p>
 <p>情景 ${escapeHtml(scenarioVersion)} · 路网 ${escapeHtml(networkVersion)} · 策略 ${escapeHtml(policyVersion)}</p>
 <div class="scroll">${table(['事件', '生效时刻', '开关', '参数'], Object.values(events).map((event) => [
-    event.title, clock(event.timeSec), event.enabled ? '开启' : '关闭',
+    event.title, clock(event.timeSec), event.id === 'drizzle' && overrides.weatherOverride != null
+      ? `手动天气覆盖（${WEATHER_LABELS[overrides.weatherOverride]}）` : event.enabled ? '开启' : '关闭',
     event.id === 'metroPulse' ? `增量 ${event.extraGroups} 组，等量改分布 ${event.sameTotalAblation ? '开启' : '关闭'}` :
       event.id === 'mallClosing' ? `正弘 ${clock(event.zhenghongStopSec)} / 国贸 ${clock(event.guomaoStopSec)} 停止取号` : event.evidenceTag,
   ]))}</div>
@@ -153,7 +158,7 @@ th{background:#f8f9fa;color:#3c4043}tr:hover td{background:#f8f9fa}
   ]))}</div>
 <p>全局较人工 ${signed(suite.deltas.mcmfVsBaselinePp)} 个百分点 · 较贪心 ${signed(suite.deltas.mcmfVsGreedyPp)} 个百分点</p></section>
 <section><h2>增广置换链证明</h2>${showcase ? `
-<p class="note">${clock(showcase.nowSec)} · ${escapeHtml(showcase.weather)} · J/H ${showcase.netState.jhClosed ? '封控' : '开放'}</p>
+<p class="note">${clock(showcase.nowSec)} · ${escapeHtml(WEATHER_LABELS[showcase.weather])} · J/H ${showcase.netState.jhClosed ? '封控' : '开放'}</p>
 ${describeSwapShowcase(showcase).map((line) => `<p>${escapeHtml(line)}</p>`).join('')}
 ` : '<p>无置换快照</p>'}
 ${reportPayload.counterfactual ? `<p>${escapeHtml(describeCounterfactual(reportPayload.counterfactual))}</p>` : ''}</section>

@@ -305,10 +305,11 @@ async function main() {
   const lookReference = new THREE.Vector3();
   const atmosphere = setupAtmosphere(renderer, scene);
   if (filmMode) atmosphere.preloadContext();
-  const hemisphere=new THREE.HemisphereLight(0x3b5896, 0x111622, 0.26);
+  const initial = times[2];
+  const hemisphere = new THREE.HemisphereLight(initial.hemi, initial.ground, initial.skylight);
   scene.add(hemisphere);
-  const sun = new THREE.DirectionalLight(0xff9254, 1.48);
-  sun.position.set(-1050, 151, -368);
+  const sun = new THREE.DirectionalLight(initial.sun, initial.sunlight);
+  sun.position.copy(atmosphere.direction).multiplyScalar(Math.hypot(1050, 151, 368));
   sun.castShadow = true;
   const sv = sun.shadow.camera;
   sv.left = -780;
@@ -326,6 +327,7 @@ async function main() {
   const shadowTargetTmp = new THREE.Vector3();
   let lastShadowExtent = 0;
   const shadowDirection=lightDirection.clone();
+  const closeViews = new Set(['entry', 'dongfeng', 'guanhutun', 'shixiStreet', 'facade', 'streetCorner', 'drive', 'bank', 'bankReflection', 'corner', 'guomaoArc', 'wanda']);
   function updateShadows() {
     const extent =
       selected === 'free'
@@ -336,7 +338,7 @@ async function main() {
           )
         : selected === 'all'
           ? 1075
-          : selected === 'entry' || selected === 'drive' || selected === 'bank' || selected === 'bankReflection' || selected === 'corner'
+          : closeViews.has(selected)
             ? 63
             : selected === 'south' && camera.position.y < 38
               ? 78
@@ -373,7 +375,7 @@ async function main() {
     renderer.shadowMap.needsUpdate = true;
   }
 
-  const rim = new THREE.DirectionalLight(0x839bd3, 0.18);
+  const rim = new THREE.DirectionalLight(0x839bd3, initial.rim);
   rim.position.set(620, 410, 970);
   scene.add(rim);
   let asset, updateLandmarks, washers, updateColabGI, setRoadLights;
@@ -1180,19 +1182,20 @@ async function main() {
   const fogColors=[0xa3bfd5,0xb68e8a,0x364665,0x1d2942].map(hex=>new THREE.Color(hex));
   const sunRange=lightDirection.length();
   let lastTimeKey=2, lastFogTimeKey=2, targetTimeKey=2;
-  let wetness=1, drizzle=0, primingWeather=true, weatherKey='wet';
+  let wetness=1, drizzle=0, snow=0, primingWeather=true, weatherKey='wet';
   function updateEnvironment(now) {
     const [key]=timeControl.sample(now);
-    if(key!==lastTimeKey){
+    const state=weatherControl.sample(now);
+    if(key!==lastTimeKey || state[3]!==snow){
       const i=Math.floor(key),j=Math.min(i+1,3),f=key-i;
       const a=times[i],b=times[j],mix=THREE.MathUtils.lerp;
-      atmosphere.setTime(key);
+      if (key!==lastTimeKey) atmosphere.setTime(key);
       lightDirection.copy(atmosphere.direction).multiplyScalar(sunRange);
       sun.position.copy(sun.target.position).add(lightDirection);
-      if(Number.isInteger(key)) shadowDirection.set(0,0,0);
-      sun.color.copy(a.sun).lerp(b.sun,f);sun.intensity=mix(a.sunlight,b.sunlight,f);
+      if(key!==lastTimeKey && Number.isInteger(key)) shadowDirection.set(0,0,0);
+      sun.color.copy(a.sun).lerp(b.sun,f);sun.intensity=mix(a.sunlight,b.sunlight,f)*(1-.69*state[3]);
       hemisphere.color.copy(a.hemi).lerp(b.hemi,f);hemisphere.groundColor.copy(a.ground).lerp(b.ground,f);
-      hemisphere.intensity=mix(a.skylight,b.skylight,f);rim.intensity=mix(a.rim,b.rim,f);
+      hemisphere.intensity=mix(a.skylight,b.skylight,f)+.18*state[3];rim.intensity=mix(a.rim,b.rim,f);
       setRoadLights(atmosphere.night.value);
       setTreeLights?.(atmosphere.night.value);
       lastTimeKey=key;
@@ -1202,8 +1205,9 @@ async function main() {
       scene.fog.color.copy(fogColors[i]).lerp(fogColors[Math.min(i + 1, 3)], key - i);
       lastFogTimeKey = key;
     }
-    const state=weatherControl.sample(now);
-    wetness=state[0]; drizzle=state[1]; scene.fog.density=.00034*state[2];
+    wetness=state[0]; drizzle=state[1]; snow=state[3];
+    atmosphere.setSnow(snow);
+    scene.fog.density=.00034*state[2];
   }
   for(const group of document.querySelectorAll('.env-group')){
     group.addEventListener('click',event=>{
@@ -1240,7 +1244,7 @@ async function main() {
       get renderScale() { return composer.renderTarget1.width / renderer.domElement.width; },
       get mode() { return !renderPass.enabled ? 'pointcloud' : scanPass.enabled ? 'sweep' : 'cinema'; },
       loadMs: null,
-      get environment() { return {time:lastTimeKey,night:atmosphere.night.value,wet:wetness,rain:drizzle,density:scene.fog.density,mirror:wet?.mix ?? 0,captures:wet?.captures ?? 0,drops:weather.count,programs:renderer.info.programs.length}; },
+      get environment() { return {time:lastTimeKey,night:atmosphere.night.value,wet:wetness,rain:drizzle,snow,flakes:weather.snowCount,density:scene.fog.density,mirror:wet?.mix ?? 0,captures:wet?.captures ?? 0,drops:weather.count,programs:renderer.info.programs.length}; },
       ao,
       bloom,
       weather,
@@ -1314,7 +1318,8 @@ async function main() {
       updateShadows();
       const weatherTime = external || playStart !== null ? streetTime : now / 1000;
       const aerial = altitude > 120 || cloudMode === 'sweep';
-      weather.update(weatherTime, aerial ? 0 : drizzle, night, primingWeather && !aerial);
+      const flakes = cloudMode === 'sweep' ? 0 : snow * (1-.68*THREE.MathUtils.smoothstep(altitude,125,300));
+      weather.update(weatherTime, aerial ? 0 : drizzle, night, primingWeather && !aerial, flakes);
       wet?.update(camera, streetTime, streetLife.vehiclePoses, wetness, drizzle, night, weatherTime);
     }
     for (const { id, el, p } of pins) {
@@ -1379,9 +1384,10 @@ async function main() {
         : id === 'drive'
           ? { title: '花园路', desc: '正弘城东侧 · 沿街视角' }
           : viewports[id];
-    const courtyard=id==='bankReflection' && weatherKey!=='wet';
-    byId('name').textContent = courtyard ? (weatherKey==='clear'?'交行钟楼 · 街角前庭':'交行钟楼 · 细雨倒影') : d.title;
-    byId('desc').textContent = courtyard && weatherKey==='clear' ? '花园路与东风路 · 柱廊与四面钟' : d.desc;
+    const courtyard = id === 'bankReflection' && weatherKey !== 'wet';
+    const courtyardTitle = { clear: '街角前庭', drizzle: '细雨倒影', snow: '雪中前庭' };
+    byId('name').textContent = courtyard ? '交行钟楼 · ' + courtyardTitle[weatherKey] : d.title;
+    byId('desc').textContent = courtyard && weatherKey !== 'drizzle' ? '花园路与东风路 · 柱廊与四面钟' : d.desc;
     for (const k of Object.keys(viewports))
       byId(k).setAttribute('aria-pressed', String(k === id));
   }

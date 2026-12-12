@@ -31,6 +31,7 @@ function surfaceState(T, scene) {
     placeholder.needsUpdate = true;
     states.set(scene, {
       image:{value:null}, matrix:{value:new T.Matrix4()}, pixel:{value:new T.Vector2(1/640,1/360)},
+      snow:{value:0}, powder:{value:new T.Vector3()},
       amount:{value:0}, wet:{value:1}, rain:{value:0}, time:{value:0}, weather:{value:placeholder},
       weatherPlaceholder: placeholder, weatherReady: false,
       // Shared with weather.js: top-down roof height map, so sheltered floor stays dry.
@@ -54,8 +55,8 @@ export function ensureRainTexture(T, scene) {
 }
 
 export function rainCoverUniforms(T, scene) {
-  const {coverMap, coverRect, coverDepth} = surfaceState(T, scene);
-  return {coverMap, coverRect, coverDepth};
+  const {coverMap, coverRect, coverDepth, snow, powder} = surfaceState(T, scene);
+  return {coverMap, coverRect, coverDepth, snow, powder};
 }
 
 export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
@@ -63,6 +64,7 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
   const uWetAsphalt={value:asphalt?1:0}, uWetForecourt={value:forecourt?1:0};
   m.onBeforeCompile=function(shader,renderer) {
     prior.call(this,shader,renderer);
+    shader.uniforms.paveSnow=u.snow; shader.uniforms.pavePowder=u.powder;
     shader.uniforms.uWetAsphalt=uWetAsphalt;shader.uniforms.uWetForecourt=uWetForecourt;
     shader.uniforms.surfaceWet=u.wet;shader.uniforms.surfaceRain=u.rain;shader.uniforms.rippleTime=u.time;
     shader.uniforms.pavementMirror=u.image;shader.uniforms.pavementMatrix=u.matrix;
@@ -72,7 +74,8 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
       '#include <worldpos_vertex>', '#include <worldpos_vertex>\nvPaveWorld=(modelMatrix*vec4(transformed,1.)).xyz;vPaveN=normalize(mat3(modelMatrix)*objectNormal);');
     shader.fragmentShader=`varying vec3 vPaveWorld;varying vec3 vPaveN;
       uniform sampler2D pavementWeather;uniform sampler2D pavementMirror;uniform mat4 pavementMatrix;uniform vec2 pavementPixel;uniform float pavementMix;
-      uniform float surfaceWet,surfaceRain,rippleTime,uWetAsphalt,uWetForecourt;
+      uniform float surfaceWet,surfaceRain,rippleTime,uWetAsphalt,uWetForecourt,paveSnow;
+      uniform vec3 pavePowder;
       uniform sampler2D paveCoverMap;uniform vec4 paveCoverRect;uniform vec3 paveCoverDepth;
       float paveShelter(vec3 w){
         if(paveCoverDepth.z<.5) return 0.;
@@ -86,6 +89,25 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
           s+=smoothstep(1.4,2.6,roof-w.y);
         }
         return s*.25;
+      }
+      // Interpolate comparisons, not heights. A roof edge or small sculpture
+      // should not cut a sharp one-metre square out of the blanket below it.
+      float snowExposure(vec3 world){
+        if(paveCoverDepth.z<.5) return 1.;
+        vec2 uv=vec2(world.x-paveCoverRect.x,paveCoverRect.y-world.z)*paveCoverRect.zw;
+        if(any(lessThan(uv,vec2(0.))) || any(greaterThan(uv,vec2(1.))))return 1.;
+        vec2 size=vec2(textureSize(paveCoverMap,0));
+        vec2 pos=uv*size, centre=floor(pos)+.5;
+        float total=0.,exposed=0.;
+        for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
+          vec2 tap=centre+vec2(i,j);
+          vec2 v=max(vec2(0.),1.5-abs(pos-tap));
+          float weight=v.x*v.y;
+          float y=paveCoverDepth.x-texture2D(paveCoverMap,tap/size).r*paveCoverDepth.y;
+          exposed+=weight*(1.-smoothstep(1.5,4.5,y-world.y));
+          total+=weight;
+        }
+        return exposed/total;
       }
       vec2 dropSlope(vec2 p){
         vec2 cell=floor(p), local=fract(p)-.5;
@@ -124,8 +146,46 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
         float wet=clamp(smoothstep(.22,.78,rainField)*.92+asphalt*tyre*.29,.07,1.)*planeMask;
         if(uWetForecourt>.5) wet=max(wet,.76+.19*rainField);
         wet=mix(wet,planeMask,surfaceRain)*surfaceWet;
+        // Alternate slim granite inlays with larger staggered slabs on the
+        // north forecourt. Use the same joints for the reflection and albedo.
+        float seam=0.;
+        if(asphalt<.5 && floorP.x>153. && floorP.x<226.5 && zRoad< -713. && zRoad> -760.){
+          vec2 p=mat2(.97065,-.24035,.24035,.97065)*(floorP-vec2(197.4,-732.56));
+          float slab=floor(p.x/.78);
+          vec2 grid=vec2(p.x/.78,p.y/1.56+.5*mod(slab,2.));
+          vec2 line=abs(fract(grid+.5)-.5);
+          vec2 aa=max(fwidth(grid),vec2(.001));
+          vec2 joint=1.-smoothstep(vec2(.002),vec2(.006)+aa*.55,line);
+          seam=max(joint.x,joint.y)*(1.-smoothstep(.08,.42,max(aa.x,aa.y)));
+          float band=step(5.5,mod(slab,7.));
+          float tint=.89+.17*fract(sin(dot(floor(grid),vec2(14.8,7.45)))*713.9);
+          diffuseColor.rgb*=mix(tint,1.42,band)*(1.-seam*.42);
+          wet*=1.-.58*seam;
+        }
         float shelter=paveShelter(vPaveWorld);
         wet*=1.-.94*shelter;
+        float snowPack=0.;
+        if(paveSnow>.001 && planeMask>.01){
+          vec3 grit=texture2D(pavementWeather,floorP*vec2(.174,.16)).rgb;
+          float drift=rainField*.44+grit.r*.4+grit.g*.16;
+          float dust=smoothstep(.12,.68,drift);
+          float roadSnow=.13+.70*dust;
+          float exposure=snowExposure(vPaveWorld);
+          // Wheel tracks follow each carriageway, with slightly broken rims
+          // where tyres have thrown the snow to either side.
+          float laneShift=.28*(rainField-.5)+.18*sin(zRoad*.123+x*.291);
+          float channel=abs(fract((lateral+laneShift+1.18)/3.48)-.5)*3.48;
+          float track=abs(channel-.78)+.53*(grit.r-.5)+.16*(grit.g-.5);
+          float tread=1.-smoothstep(.08,.38,track);
+          float slush=.21+.78*smoothstep(.24,.69,rainField+.37*(grit.g-.5));
+          roadSnow*=1.-tread*(.97-.24*dust);
+          roadSnow*=mix(slush,1.,smoothstep(.32,.83,track));
+          float path=1.-smoothstep(.4,3.4,abs(floorP.x-201.+.29*(zRoad+732.)));
+          float walkSnow=.36+.62*dust-.11*seam;
+          if(zRoad< -721. && zRoad> -749.) walkSnow*=1.-.57*path;
+          snowPack=mix(walkSnow,roadSnow,asphalt)*planeMask*paveSnow*exposure;
+          wet*=1.-snowPack*.96;
+        }
         diffuseColor.rgb*=mix(1.,mix(.87,.47,wet),asphalt*planeMask*surfaceWet);
         diffuseColor.rgb*=mix(1.,.83,(1.-asphalt)*wet);
       `).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
@@ -176,19 +236,31 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
           vec2 widen=vec2(-direction.y,direction.x);
           float footprint=max(length(fwidth(floorP)),.001);
           float fine=(rainSample.b-.5)*(1.-smoothstep(.035,.38,footprint));
-          float ripples=(rainSample.g-.5)*(.65+wet);
+          // Short-wave breakup is strongest close to the camera. Keep its
+          // angular size independent of the reflection buffer resolution.
+          float breakup=(texture2D(pavementWeather,floorP*vec2(.165,.127)).g-.5)
+            *(1.-smoothstep(.035,.2,footprint));
+          float ripples=(rainSample.g-.5)*(.65+wet)+breakup*wet*2.7;
           vec2 uv=mirrorUV+(direction*(ripples*1.55+fine*1.12)+widen*(ripples+fine)*.72)*pavementPixel;
-          uv+=ring*pavementPixel*13.;
-          float lod=clamp(log2(1.+roughnessFactor*(7.+8.*(1.-eyeAngle))),.35,4.);
+          uv+=direction*breakup*wet*.004+ring*pavementPixel*13.;
+          float lod=clamp(log2(1.+roughnessFactor*mix(5.+5.*(1.-eyeAngle),7.+8.*(1.-eyeAngle),asphalt)),.35,4.);
           vec3 radiance=textureLod(pavementMirror,uv,lod).rgb;
           float fresnel=.049+.951*pow(max(0.,1.-eyeAngle),4.);
+          wet*=1.-(.12-.235*breakup)*asphalt*(1.-rainField);
           float mask=uWetForecourt>.5?wet*(.38+.64*fresnel):wet*(asphalt>.5?.82:1.03)*(.18+.82*fresnel);
           float edge=smoothstep(0.,.014,min(min(uv.x,uv.y),min(1.-uv.x,1.-uv.y)));
           outgoingLight+=radiance*mask*edge*pavementMix*(1.-smoothstep(10404.,44100.,reflectionDistance));
         }
+        if(snowPack>.001) {
+          vec3 bounce = min(outgoingLight,vec3(1.))*.35;
+          float entranceGlow=exp(-length((floorP-vec2(198.,-733.))*vec2(.09,.17)));
+          vec3 spill=pavePowder*vec3(.8,.35,.04)*entranceGlow;
+          vec3 ice = pavePowder*(.78+rainSample.g*.24+rainSample.b*.13) + bounce + spill;
+          outgoingLight=mix(outgoingLight,ice,snowPack);
+        }
         #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey=()=>previousKey+'|wet-planar-v6';
+  m.customProgramCacheKey=()=>previousKey+'|wet-planar-v9';
   m.userData.pavementReceiver=true;
 }
 
@@ -321,7 +393,7 @@ export function createWetReflections(T,scene,renderer,filmMode=false) {
   let captures=0;
   const nightClear=new T.Color(0x090e16), dayClear=new T.Color(0x8dacc8);
   const nightShell=basicOccluder.color.clone(),dayShell=new T.Color(0x747b82);
-  const maxW=filmMode?1280:512, scale=filmMode?.5:.36, hz=filmMode?21:6;
+  const maxW=filmMode?1536:768, scale=filmMode?.62:.45, hz=filmMode?21:9;
   // Set up a camera for explicit shader warmup before the first capture.
   mirror.aspect=16/9;mirror.fov=50;mirror.near=.25;mirror.far=295;
   mirror.position.set(258.5,-4,-746);mirror.lookAt(307.5,.75,-705.54);

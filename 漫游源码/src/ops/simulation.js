@@ -18,6 +18,7 @@ import {
   STORE_MAP,
   formatSimClock,
   getStoreSchedule,
+  isPrecipitating,
 } from './scenarios.js';
 import {
   buildRoundContext,
@@ -83,16 +84,8 @@ export function cloneEvents(events = DEFAULT_EVENTS) {
 }
 
 export function getEnvAtTime(sec, events, overrides = {}) {
-  const drizzleActive =
-    overrides.weatherOverride != null
-      ? overrides.weatherOverride === 'drizzle'
-      : Boolean(events.drizzle?.enabled && sec >= events.drizzle.timeSec);
-  const weather =
-    overrides.weatherOverride != null
-      ? overrides.weatherOverride
-      : drizzleActive
-        ? 'drizzle'
-        : 'wet';
+  const weather = overrides.weatherOverride ??
+    (events.drizzle?.enabled && sec >= events.drizzle.timeSec ? 'drizzle' : 'wet');
 
   const jhClosed =
     overrides.jhClosedOverride != null
@@ -461,7 +454,7 @@ export function runFullSimulation({
         p.eventTags.push('mallClosing_afterLastCall');
       }
       p.status = 'waiting';
-      if (weather === 'drizzle') p.eventTags.push('drizzle');
+      if (isPrecipitating(weather)) p.eventTags.push(weather);
       if (netState.jhClosed) p.eventTags.push('jhClosure');
     }
 
