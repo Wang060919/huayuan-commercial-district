@@ -1,5 +1,5 @@
 /**
- * Scene 4 - Digital Twin & Hybrid LiDAR (`实景三维 vs 65,000 粒子混合 LiDAR 点云`):
+ * Scene 4 - Digital Twin & Hybrid LiDAR (`实景三维 vs 73,700 粒子建筑融合 LiDAR 点云`):
  * - Full-bleed pixel-locked Real 3D vs LiDAR Point Cloud split on a 1.18x overscanned plane
  * - Subtle symmetrical 2.5D depth relief + Hitchcock Dolly Zoom settle + pointer tilt parallax
  * - Champagne-gold & alabaster optical laser scan curtain (`uScanPos` in [0.06, 0.94], default 0.54, tilt 0.035)

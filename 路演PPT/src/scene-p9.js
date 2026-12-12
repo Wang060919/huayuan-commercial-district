@@ -1,5 +1,5 @@
 /**
- * Scene 9 — Engineering Credibility, AI Transparency & 6/6 Deterministic Audit:
+ * Scene 9 — Engineering Credibility, AI Transparency & 9/9 Deterministic Audit:
  * - Dedicated elevated 1920x1080 real-3D architectural vantage above Guomao 360 & Nongye Road Viaduct
  *   looking north along Huayuan Road toward Zhenghong Twin Towers (`p9_corridor.webp`, eye [690, 235, 920])
  * - Subtle architectural blueprint edge highlight + crisp twilight neutrality (zero yellow haze!)

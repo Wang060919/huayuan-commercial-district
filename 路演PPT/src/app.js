@@ -4,13 +4,13 @@
  *   0.0: P1 序幕 (18:10 正弘城北广场 · 5 real Nano Banana 3 RGBA layers + Hitchcock Dolly Zoom)
  *   1.0: P2 风暴 (18:10 -> 18:35 花园路蓝调鸟瞰 · auto-rolling drizzle + Swiss 3D hairline pins)
  *   2.0: P3 破局 (18:36 正弘城双塔 · 5 real Nano Banana 3 RGBA layers + Z-occluded golden flow)
- *   3.0: P4 孪生 (18:38 实景 vs 65,000-particle LiDAR laser scan curtain · open-center cinema sweep)
+ *   3.0: P4 孪生 (18:38 实景 vs 73,700-particle building-integrated LiDAR laser scan curtain · open-center cinema sweep)
  *   4.0: P5 立体 (18:50 交行雨后倒影 · 5 real Nano Banana 3 layers + 3-tier elevation + 4 night stressors)
  *   5.0: P6 抉择 (18:40 国贸360雨夜街角 · 5 real Nano Banana 3 layers + dramatic 2-table swap chain)
  *   6.0: P7 同行 (18:52 国贸360双塔全景 · 4 real Nano Banana 3 layers + 6-step zero-teleport companion)
  *   7.0: P8 回响 (21:30 交行钟楼近景 · animated 6 relay store gains + 10-scenario sensitivity matrix)
- *   8.0: P9 边界 (21:40 建筑细节 · AI disclosure, compliance & 6/6 deterministic unit audit)
- *   9.0: P10 终章 (21:45 花园路金色暮光全景 · centered CinemaScope finale + launch 27.88 MiB twin)
+ *   8.0: P9 边界 (21:40 建筑细节 · AI disclosure, compliance & 9/9 deterministic unit audit)
+ *   9.0: P10 终章 (21:45 花园路金色暮光全景 · centered CinemaScope finale + launch 31.41 MiB twin)
  */
 
 import * as THREE from 'three';
@@ -30,7 +30,7 @@ const CHRONICLE_META = [
   { time: '18:10', act: '正弘城北广场', place: '正弘城北广场', barRest: 0, alert: false, rain: 0.0 },
   { time: '18:35', act: '晚高峰仿真 · 突发细雨', place: '花园路走廊 · 突发细雨', barRest: 0, alert: true, rain: 0.85 },
   { time: '18:36', act: '全局网络流调度', place: '正弘城双塔 · 全局调度', barRest: 0, alert: false, rain: 0.15 },
-  { time: '18:38', act: '三维数字孪生', place: '实景与 65,000 粒点云同源', barRest: 0, alert: false, rain: 0.0 },
+  { time: '18:38', act: '三维数字孪生', place: '实景与 73,700 粒点云同源', barRest: 0, alert: false, rain: 0.0 },
   { time: '18:50', act: '立体三层拓扑', place: '立体三层拓扑', barRest: 0, alert: false, rain: 0.72 },
   { time: '18:40', act: '稀缺桌置换链', place: '国贸 360 街角 · 仅剩两桌', barRest: 0, alert: true, rain: 0.65 },
   { time: '18:52', act: 'C 端随行护送', place: '国贸 360 · 在途连续绕行', barRest: 0, alert: false, rain: 0.25 },
@@ -222,7 +222,7 @@ const SPEAKER_NOTES = [
   },
   {
     title: '演讲者提词：ACT II 孪生 · 18:38（1:15 至 1:55）',
-    text: '这背后是一座全自主建模、仅 27.88 MiB 的纯离线三维数字孪生。大家可以看到金线自动扫过像素锁定的实景与 65,000 粒子 GPU 混合 LiDAR 点云：0 新增城市顶点，1080p 巡游实测 59.83 fps，覆盖 14 锚点、19 节点、46 条有向边与 12 家零穿模门店。',
+    text: '这背后是一座全自主建模、仅 31.41 MiB 的纯离线三维数字孪生。大家可以看到金线自动扫过像素锁定的实景与 73,700 粒子建筑融合 GPU 混合 LiDAR 点云：0 新增城市顶点；新版模型补齐凯旋双塔、国贸 360 金色礼带与招银大厦、丹尼斯与农业路高架、东风路 F 口，并支持 4 种天气（含雪天）与 20 个地标机位，1080p 巡游实测 59.83 fps，覆盖 14 锚点、19 节点、46 条有向边与 12 家零穿模门店。',
   },
   {
     title: '演讲者提词：ACT II 立体 · 18:50（1:55 至 2:30）',
@@ -242,11 +242,11 @@ const SPEAKER_NOTES = [
   },
   {
     title: '演讲者提词：ACT IV 边界 · 21:40（4:25 至 4:45）',
-    text: '我们坚持坦诚克制的工程边界：核心算法纯本地确定性求解，辅助生成工具全部如实披露并经复核；严守赛道一纯离线仿真红线。6/6 单元测试全绿（摘要哈希 6447b64e-f5d2562e），GLB 压缩 84.0%，单文件 HTML 压缩 67.1%。',
+    text: '我们坚持坦诚克制的工程边界：核心算法纯本地确定性求解，辅助生成工具全部如实披露并经复核；严守赛道一纯离线仿真红线。9/9 单元测试全绿（摘要哈希 6447b64e-f5d2562e），GLB 压缩 75.1%，单文件 HTML 压缩 63.0%。',
   },
   {
     title: '演讲者提词：FINALE 终章 · 21:45（4:45 至 5:00）',
-    text: '雨歇夜深，花园路归于从容。现在直接点击屏幕中央主按钮，切入 27.88 MiB 真三维离线数字孪生沙盘进行实景漫游与现场交互演示；答辩随时按 Q 调出高频 8 问速查。谢谢各位评委！',
+    text: '雨歇夜深，花园路归于从容。现在直接点击屏幕中央主按钮，切入 31.41 MiB 真三维离线数字孪生沙盘进行实景漫游与现场交互演示；答辩随时按 Q 调出高频 8 问速查。谢谢各位评委！',
   },
 ];
 
@@ -261,15 +261,15 @@ const JUDGE_QA = [
   },
   {
     q: 'Q3：三维场景是自己建的吗？怎样保证高架桥与 B1 地下层不穿模？',
-    a: '全自主构建（非基准简模）：1.91×0.75 km 核心区在 Blender 5.3 真米制建模并经 Colab GPU 烘焙，WebP+Draco 压为 27.88 MiB 单文件。12 家门店按墙前 0.55m 采样地面高程实现零穿模；农业路高架实测 7.15m，人行过街边锁在 L0 层，单测第 3 条明确断言跟拍机位远低于 7.15m。',
+    a: '全自主构建（非基准简模）：1.91×0.75 km 核心区在 Blender 5.3 真米制建模并经 Colab GPU 烘焙，WebP+Draco 压为 31.41 MiB 单文件。12 家门店按墙前 0.55m 采样地面高程实现零穿模；农业路高架实测 7.15m，人行过街边锁在 L0 层，单测第 3 条明确断言跟拍机位远低于 7.15m。',
   },
   {
     q: 'Q4：两人同时抢最后一张 B1 桌，或走到一半通道封了怎么办？',
     a: '双硬机制防超卖与防瞬移：commitAcceptOffer() 校验 tableVersion 与 networkVersion，冲突时原排队号安全保留不释放；在途封控读取当前边 edgeId 与已走弧长 edgeProgressM 连续重规划，绝不瞬移回原店。',
   },
   {
-    q: 'Q5：27.88 MiB 单文件含整座商圈和 6.5 万粒子点云，评委笔记本跑得动吗？',
-    a: 'GLB 从 143.16 MiB 压至 22.91 MiB（-84.0%），单文件 27.88 MiB 流式 gzip + 并行 Draco Worker 解码；静动态合批与共享 Shader 缓存消除切机位卡顿；混合 LiDAR 表面代理 0 新增城市顶点，高空俯视（y>=65m）才切入，1080p 巡游实测 59.83 fps。',
+    q: 'Q5：31.41 MiB 单文件含整座商圈和 7.37 万粒子点云，评委笔记本跑得动吗？',
+    a: 'GLB 从 143.16 MiB 压至 35.63 MiB（-75.1%），单文件 31.41 MiB 流式 gzip + 并行 Draco Worker 解码；静动态合批与共享 Shader 缓存消除切机位卡顿；混合 LiDAR 表面代理 0 新增城市顶点，高空俯视（y>=65m）才切入，1080p 巡游实测 59.83 fps。',
   },
   {
     q: 'Q6：人工智能在作品里具体起了什么作用？',

@@ -596,6 +596,9 @@ export async function createP5Scene(assets) {
     const refMesh = new THREE.Mesh(refGeom, refMat);
     refMesh.position.set(0, 0, refZ);
     refMesh.renderOrder = 3;
+    // 03:24 plates already carry the physically rendered 3D wet-granite reflection of the bank,
+    // so the synthetic mirror stays hidden to avoid a doubled reflection.
+    refMesh.visible = false;
     stageGroup.add(refMesh);
     reflectLayer = { z: refZ, explodeZ: -1.8, mesh: refMesh, mat: refMat };
   } else {
