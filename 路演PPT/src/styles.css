@@ -615,26 +615,181 @@ body.is-instant .slide-overlay.is-exploded .closing-credit {
 
 /* ==================== SCENE 2: THE STORM (18:10 -> 18:35) ==================== */
 .p2-col {
-  width: 580px;
+  top: 106px;
+  width: 790px;
 }
 
 .p2-col::before {
   content: "";
   position: absolute;
-  inset: -96px -120px -108px -96px;
-  background: radial-gradient(closest-side, rgba(6, 9, 16, 0.56) 0%, rgba(6, 9, 16, 0.26) 56%, transparent 100%);
+  inset: -106px -188px -240px -72px;
+  background: linear-gradient(90deg, rgba(6, 9, 16, 0.88), rgba(6, 9, 16, 0.68) 60%, transparent);
   z-index: -1;
   pointer-events: none;
 }
 
-.p2-prose {
-  max-width: 480px;
+.field-photos {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: 287px 174px;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.field-cover {
+  position: relative;
+  grid-column: 1 / -1;
+}
+
+.field-photo {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg-obsidian);
+  color: var(--ink-primary);
+  font: 500 17px var(--font-body);
+  text-align: left;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.field-photo img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.field-cover img {
+  object-position: bottom;
+  transform: scale(1.3);
+  transform-origin: 58% bottom;
+}
+
+.field-photo span {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 36px 16px 13px;
+  background: linear-gradient(transparent, rgba(4, 7, 13, 0.88));
+}
+
+.field-photo:hover,
+.field-photo:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 1px;
+}
+
+.field-copy {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  gap: 20px;
+  padding-left: 34px;
+  background: linear-gradient(90deg, rgba(8, 10, 15, 0.96), rgba(8, 10, 15, 0.68) 40%, transparent 60%);
+  pointer-events: none;
+}
+
+.p2-kicker {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--accent-gold);
+}
+
+.p2-kicker::before {
+  content: "";
+  width: 34px;
+  height: 2px;
+  background: currentColor;
+}
+
+.field-copy .scene-headline {
+  font-size: 43px;
+  line-height: 1.36;
+}
+
+.field-copy em {
+  color: var(--accent-gold);
+  font-style: normal;
+}
+
+.field-question {
+  margin: 24px 0 52px;
+  font-size: 27px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.field-viewer {
+  margin: auto;
+  width: min(92vw, 1580px);
+  max-width: none;
+  max-height: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+}
+
+.field-viewer::backdrop {
+  background: rgba(4, 6, 11, 0.97);
+}
+
+.field-viewer header,
+.field-viewer footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 8vh;
+  font-size: clamp(14px, 1.3vw, 23px);
+}
+
+.field-viewer .p2-kicker {
+  font-size: clamp(12px, 1.15vw, 20px);
+}
+
+.field-viewer button {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  font-size: 28px;
+  color: inherit;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.field-viewer button:hover {
+  color: var(--accent-gold);
+}
+
+.field-viewer header button,
+.field-viewer [data-prev] {
+  margin-left: auto;
+}
+
+.field-viewer .tabular {
+  white-space: nowrap;
+  color: var(--accent-gold);
+}
+
+.field-viewer img {
+  display: block;
+  width: 100%;
+  height: min(78vh, calc(100dvh - 135px));
+  object-fit: contain;
 }
 
 .metric-stack {
-  margin-top: 52px;
-  display: flex;
-  flex-direction: column;
+  margin-top: 24px;
+  display: grid;
+  grid-template-columns: 330px 1fr;
 }
 
 .metric-block {
@@ -683,13 +838,6 @@ body.is-instant .slide-overlay.is-exploded .closing-credit {
   color: var(--ink-secondary);
   line-height: 1.55;
   max-width: 460px;
-}
-
-.hairline-rule {
-  width: 140px;
-  height: 1px;
-  background: var(--hairline);
-  margin: 28px 0;
 }
 
 /* Minimalist Hairline Timeline Scrubber */

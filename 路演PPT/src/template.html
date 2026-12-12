@@ -61,21 +61,39 @@
       </section>
 
       <!-- ==================== P2: LATE-PEAK PAIN POINT ==================== -->
-      <section class="slide-overlay" data-slide="1" aria-label="晚高峰细雨错配痛点">
+      <section class="slide-overlay" data-slide="1" aria-label="正弘城实地调研与花园路晚高峰仿真">
         <div class="editorial-col p2-col">
-          <h2 class="scene-headline cine-mask" style="--beat: 0">
-            <span class="mask-line">一场 18:35 的细雨</span>
-            <span class="mask-line">把整条商圈撕成两半</span>
-          </h2>
+          <div class="field-photos cine-beat" style="--beat: 0" role="group" aria-label="团队实地调研照片，点击放大">
+            <div class="field-cover">
+              <button class="field-photo" type="button" aria-haspopup="dialog">
+                <img src="assets/field/ticket.webp" alt="牛YO 正弘城店取号单 · A238 号，53 桌在等位" />
+              </button>
+              <div class="field-copy">
+                <p class="p2-kicker">团队实地调研 · 正弘城</p>
+                <h2 class="scene-headline">我们拿到 A238 号时<br />已有 <em>53 桌</em>在等位</h2>
+              </div>
+            </div>
+            <button class="field-photo" type="button" aria-haspopup="dialog">
+              <img src="assets/field/entrance.webp" alt="雨夜，行人撑伞走向正弘城入口" />
+              <span>正弘城入口</span>
+            </button>
+            <button class="field-photo" type="button" aria-haspopup="dialog">
+              <img src="assets/field/niuyo.webp" alt="牛YO 正弘城店 · 顾客在迎宾台前取号，沿走廊等位" />
+              <span>牛YO 等位区</span>
+            </button>
+            <button class="field-photo" type="button" aria-haspopup="dialog">
+              <img src="assets/field/hama.webp" alt="滨寿司门外 · 等位的顾客坐满了沿墙的长椅" />
+              <span>滨寿司门外</span>
+            </button>
+          </div>
+          <p class="field-question cine-beat" style="--beat: 1">附近哪家店能更快入座，走过去还不淋雨？</p>
 
-          <div class="metric-stack cine-beat" style="--beat: 1">
+          <p class="p2-kicker cine-beat" style="--beat: 2">晚高峰仿真 · 258 组客流 · 人工基线</p>
+          <div class="metric-stack cine-beat" style="--beat: 2">
             <div class="metric-block" id="p2-stat-hot">
               <div class="metric-figure tabular" id="p2-hot-num">88<span class="metric-unit">组</span></div>
-              <p class="metric-lead">晚高峰人工基线弃单，占比 34.1%</p>
+              <p class="metric-lead">超时弃单，占比 34.1%</p>
             </div>
-
-            <div class="hairline-rule" aria-hidden="true"></div>
-
             <div class="metric-block is-spare">
               <div class="metric-figure tabular">17.0<span class="metric-unit">%</span></div>
               <p class="metric-lead">步行 3–6 分钟圈余桌承接率</p>
@@ -768,6 +786,20 @@
       </div>
     </div>
   </div>
+
+  <dialog id="field-viewer" class="field-viewer" aria-label="团队实地调研照片" closedby="any">
+    <header>
+      <span class="p2-kicker">花园路商圈 · 团队实地调研</span>
+      <button type="button" data-close aria-label="关闭大图" autofocus>×</button>
+    </header>
+    <img alt="" />
+    <footer>
+      <p aria-live="polite"></p>
+      <button type="button" data-prev aria-label="上一张">←</button>
+      <span class="tabular"></span>
+      <button type="button" data-next aria-label="下一张">→</button>
+    </footer>
+  </dialog>
 
   <script>/*__INLINE_ASSETS__*/</script>
   <script>/*__INLINE_JS__*/</script>

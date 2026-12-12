@@ -28,7 +28,7 @@ import { createP10Scene } from './scene-p10.js';
 
 const CHRONICLE_META = [
   { time: '18:10', act: '正弘城北广场', place: '正弘城北广场', barRest: 0, alert: false, rain: 0.0 },
-  { time: '18:35', act: '晚高峰 · 突发细雨', place: '花园路走廊 · 突发细雨', barRest: 0, alert: true, rain: 0.85 },
+  { time: '18:35', act: '晚高峰仿真 · 突发细雨', place: '花园路走廊 · 突发细雨', barRest: 0, alert: true, rain: 0.85 },
   { time: '18:36', act: '全局网络流调度', place: '正弘城双塔 · 全局调度', barRest: 0, alert: false, rain: 0.15 },
   { time: '18:38', act: '三维数字孪生', place: '实景与 65,000 粒点云同源', barRest: 0, alert: false, rain: 0.0 },
   { time: '18:50', act: '立体三层拓扑', place: '立体三层拓扑', barRest: 0, alert: false, rain: 0.72 },
@@ -214,7 +214,7 @@ const SPEAKER_NOTES = [
   },
   {
     title: '演讲者提词：ACT I 风暴 · 18:35（0:15 至 0:45）',
-    text: '傍晚 18:10 原本晚霞晴朗，但 18:35 一场突发细雨自动降临，瞬间把整条商圈撕成两半：正弘城（34 分钟）与国贸 360（31 分钟）严重排爆，人工基线弃单高达 88 组（34.1%）；但步行 3 至 6 分钟圈内余桌利用率仅 17.0%，正弘 B1 基线承接为 0 组。',
+    text: '这是我们雨夜在正弘城拍的照片。在牛YO，我们拿到 A238 号，取号单上显示还有 53 桌在等。站在门口，我们想知道，附近哪家店能更快坐下，路上还不用淋雨？我们把这个问题放进晚高峰仿真。设定 18:35 开始下雨，258 组客流按人工方式调度，88 组超时弃单，而步行 3 到 6 分钟范围内的余桌承接率只有 17.0%。',
   },
   {
     title: '演讲者提词：ACT II 破局 · 18:36（0:45 至 1:15）',
@@ -542,12 +542,20 @@ async function init() {
     '0->1': dataUriToBlobUrl(assets.trans_0_1),
     '1->2': dataUriToBlobUrl(assets.trans_1_2),
     '2->3': dataUriToBlobUrl(assets.trans_2_3),
+    '3->4': dataUriToBlobUrl(assets.trans_3_4),
+    '4->5': dataUriToBlobUrl(assets.trans_4_5),
+    '5->6': dataUriToBlobUrl(assets.trans_5_6),
+    '6->7': dataUriToBlobUrl(assets.trans_6_7),
+    '7->8': dataUriToBlobUrl(assets.trans_7_8),
     '8->9': dataUriToBlobUrl(assets.trans_8_9),
   };
   let preloadedVideoKey = null;
+  let activeVideoTransition = null;
+  let videoFadingOut = false;
+  let videoFadeTimer = null;
   function preloadOpeningVideo(key) {
     if (!transitionVideo || !transVideos[key] || preloadedVideoKey === key) return;
-    if (transitionVideo.classList.contains('is-visible')) return;
+    if (activeVideoTransition || videoFadingOut || transitionVideo.classList.contains('is-visible')) return;
     preloadedVideoKey = key;
     transitionVideo.src = transVideos[key];
     transitionVideo.load();
@@ -557,8 +565,6 @@ async function init() {
     const nextKey = `${idx}->${idx + 1}`;
     if (transVideos[nextKey]) {
       preloadOpeningVideo(nextKey);
-    } else if (idx === 7 && transVideos['8->9']) {
-      preloadOpeningVideo('8->9');
     }
   }
   if (!isScreenshot && transVideos['0->1']) {
@@ -583,7 +589,6 @@ async function init() {
   let journeyP = 0.0;
   let targetJourneyP = 0.0;
   let glideAnim = null;
-  let activeVideoTransition = null;
   let wheelSettleTimer = null;
   let currentSlide = 0;
   let currentStrategy = 'mcmf';
@@ -737,7 +742,7 @@ async function init() {
     btnP2Crisis?.classList.toggle('is-on', done);
 
     if (currentSlide === 1) {
-      updateChronicleStamp(1, clockStr, isRain ? '晚高峰 · 突发细雨' : '晚高峰 · 晚霞晴朗', isRain);
+      updateChronicleStamp(1, clockStr, isRain ? CHRONICLE_META[1].act : '晚高峰仿真 · 晚霞晴朗', isRain);
       audio.setRainLevel(val01 * 0.9);
     }
   }
@@ -748,6 +753,35 @@ async function init() {
     const v = Number(p2Slider.value) / 100;
     p2.setCrisisTarget(v);
     syncP2Hud(v);
+  });
+
+  // Keep the field notes inside P2, independent of the simulated clock and slide count.
+  const fieldViewer = document.getElementById('field-viewer');
+  const fieldShots = Array.from(document.querySelectorAll('.field-photo img'));
+  let shotIndex = 0;
+  function showFieldShot(index) {
+    shotIndex = (index + fieldShots.length) % fieldShots.length;
+    const shot = fieldShots[shotIndex];
+    const image = fieldViewer.querySelector('img');
+    image.src = shot.src;
+    image.alt = shot.alt;
+    fieldViewer.querySelector('p').textContent = shot.alt;
+    fieldViewer.querySelector('.tabular').textContent = `${shotIndex + 1} / ${fieldShots.length}`;
+  }
+  fieldShots.forEach((shot, index) => {
+    shot.closest('button').addEventListener('click', () => {
+      stopDirectorMode();
+      showFieldShot(index);
+      fieldViewer.showModal();
+    });
+  });
+  fieldViewer.querySelector('[data-close]').onclick = () => fieldViewer.close();
+  fieldViewer.querySelector('[data-prev]').onclick = () => showFieldShot(shotIndex - 1);
+  fieldViewer.querySelector('[data-next]').onclick = () => showFieldShot(shotIndex + 1);
+  fieldViewer.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();
+    if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') showFieldShot(shotIndex - 1);
+    if (ev.key === 'ArrowRight' || ev.key === 'PageDown') showFieldShot(shotIndex + 1);
   });
 
   // ==================== P3 STRATEGY ====================
@@ -1045,6 +1079,12 @@ async function init() {
     activeVideoTransition = null;
     if (tr.safetyTimer) clearTimeout(tr.safetyTimer);
     if (tr.swapTimer) clearTimeout(tr.swapTimer);
+    if (tr.revealTimer) clearTimeout(tr.revealTimer);
+    if (tr.vfcId != null && typeof transitionVideo?.cancelVideoFrameCallback === 'function') {
+      try {
+        transitionVideo.cancelVideoFrameCallback(tr.vfcId);
+      } catch (_) {}
+    }
     if (transitionVideo) {
       transitionVideo.onended = null;
       transitionVideo.onplaying = null;
@@ -1052,7 +1092,16 @@ async function init() {
       try {
         transitionVideo.pause();
       } catch (_) {}
-      transitionVideo.classList.remove('is-visible');
+      if (transitionVideo.classList.contains('is-visible')) {
+        videoFadingOut = true;
+        transitionVideo.classList.remove('is-visible');
+        if (videoFadeTimer) clearTimeout(videoFadeTimer);
+        videoFadeTimer = setTimeout(() => {
+          videoFadeTimer = null;
+          videoFadingOut = false;
+          if (!activeVideoTransition) preloadNextVideoForSlide(currentSlide);
+        }, 230);
+      }
     }
   }
 
@@ -1068,6 +1117,16 @@ async function init() {
       clearTimeout(tr.swapTimer);
       tr.swapTimer = null;
     }
+    if (tr.revealTimer) {
+      clearTimeout(tr.revealTimer);
+      tr.revealTimer = null;
+    }
+    if (tr.vfcId != null && typeof transitionVideo?.cancelVideoFrameCallback === 'function') {
+      try {
+        transitionVideo.cancelVideoFrameCallback(tr.vfcId);
+      } catch (_) {}
+      tr.vfcId = null;
+    }
     const toIdx = tr.to;
     activeVideoTransition = null;
 
@@ -1075,8 +1134,12 @@ async function init() {
       transitionVideo.onended = null;
       transitionVideo.onplaying = null;
       transitionVideo.onerror = null;
+      videoFadingOut = true;
       transitionVideo.classList.remove('is-visible');
-      setTimeout(() => {
+      if (videoFadeTimer) clearTimeout(videoFadeTimer);
+      videoFadeTimer = setTimeout(() => {
+        videoFadeTimer = null;
+        videoFadingOut = false;
         if (!activeVideoTransition) {
           try {
             transitionVideo.pause();
@@ -1100,9 +1163,14 @@ async function init() {
     if (!transitionVideo || !blobUrl) return false;
 
     cancelVideoTransition();
+    if (videoFadeTimer) {
+      clearTimeout(videoFadeTimer);
+      videoFadeTimer = null;
+    }
+    videoFadingOut = false;
     glideAnim = null;
 
-    // Immediately quiet departing slide chrome so the 3D one-take camera flight commands 100% of the frame
+    // Quiet departing slide chrome so the 3D one-take camera flight commands 100% of the frame
     slideOverlays.forEach((el) => {
       el.classList.remove('is-active');
       el.style.opacity = '0';
@@ -1116,10 +1184,13 @@ async function init() {
       key,
       from: fromIdx,
       to: toIdx,
+      revealed: false,
       swappedUnderneath: false,
       handoffDone: false,
       safetyTimer: null,
       swapTimer: null,
+      revealTimer: null,
+      vfcId: null,
     };
     activeVideoTransition = tr;
     targetJourneyP = toIdx;
@@ -1136,8 +1207,28 @@ async function init() {
         applyStrategy('mcmf', true);
       } else if (toIdx === 3) {
         applyP4Scan(0.18, true);
+      } else if (toIdx === 4) {
+        applyP5Event('drizzle', true);
+      } else if (toIdx === 5) {
+        applyP6Mode('greedy', true);
+      } else if (toIdx === 6) {
+        applyP7Step(3, true);
+      } else if (toIdx === 7) {
+        applyP8View('stores', true);
       }
       scenes[toIdx].resetAnimation(true);
+    };
+
+    const revealVideo = () => {
+      if (activeVideoTransition !== tr || tr.revealed) return;
+      tr.revealed = true;
+      if (tr.revealTimer) {
+        clearTimeout(tr.revealTimer);
+        tr.revealTimer = null;
+      }
+      transitionVideo.classList.add('is-visible');
+      // Wait until the video opacity fade-in fully covers WebGL before swapping underneath to destination rest pose
+      tr.swapTimer = setTimeout(swapUnderneathToDest, 210);
     };
 
     if (preloadedVideoKey !== key) {
@@ -1147,9 +1238,15 @@ async function init() {
     transitionVideo.currentTime = 0;
     transitionVideo.onplaying = () => {
       if (activeVideoTransition !== tr) return;
-      transitionVideo.classList.add('is-visible');
-      // Allow 1 frame for the opaque video layer to paint before swapping WebGL to destination rest pose
-      tr.swapTimer = setTimeout(swapUnderneathToDest, 90);
+      if (typeof transitionVideo.requestVideoFrameCallback === 'function') {
+        tr.vfcId = transitionVideo.requestVideoFrameCallback(() => {
+          tr.vfcId = null;
+          revealVideo();
+        });
+        tr.revealTimer = setTimeout(revealVideo, 80);
+      } else {
+        revealVideo();
+      }
     };
     transitionVideo.onended = () => {
       if (activeVideoTransition === tr) finishOpeningVideoHandoff();
@@ -1159,9 +1256,8 @@ async function init() {
     };
     tr.safetyTimer = setTimeout(() => {
       if (activeVideoTransition === tr) finishOpeningVideoHandoff();
-    }, 3400);
+    }, 3600);
 
-    transitionVideo.classList.add('is-visible');
     const playPromise = transitionVideo.play();
     if (playPromise && typeof playPromise.catch === 'function') {
       playPromise.catch(() => {
@@ -1248,7 +1344,7 @@ async function init() {
       return;
     }
 
-    // Scheme B: Genuine 3D real-time-captured One-Take Drone Fly-Throughs for P1->P2, P2->P3, P3->P4, and P9->P10!
+    // Scheme B: Genuine 3D real-time-captured One-Take Drone Fly-Throughs across ALL 9 slide transitions (P1->P10)!
     const videoKey = `${fromRounded}->${target}`;
     if (
       !isScreenshot &&
@@ -1413,7 +1509,7 @@ async function init() {
   window.addEventListener(
     'wheel',
     (ev) => {
-      if (!notesDrawer.hidden || !qaDrawer.hidden) return;
+      if (fieldViewer.open || !notesDrawer.hidden || !qaDrawer.hidden) return;
       stopDirectorMode();
       cancelVideoTransition();
       clearBeatTimers();

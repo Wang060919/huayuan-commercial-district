@@ -21,10 +21,10 @@ const layersDir = path.join(rootDir, 'assets/layers');
 const transitionsDir = path.join(rootDir, 'assets/transitions');
 const outHtmlPath = path.join(rootDir, 'TwinFlow智巡-路演PPT-完整10页.html');
 
-function encodeWebpDataUri(filename) {
-  const filePath = path.join(layersDir, filename);
+function encodeWebpDataUri(filename, directory = layersDir) {
+  const filePath = path.join(directory, filename);
   if (!fs.existsSync(filePath)) {
-    throw new Error(`Missing layer asset: ${filePath}`);
+    throw new Error(`Missing image asset: ${filePath}`);
   }
   const buf = fs.readFileSync(filePath);
   return `data:image/webp;base64,${buf.toString('base64')}`;
@@ -83,6 +83,11 @@ async function build() {
     trans_0_1: encodeOptionalMp4DataUri('t0_1.mp4'),
     trans_1_2: encodeOptionalMp4DataUri('t1_2.mp4'),
     trans_2_3: encodeOptionalMp4DataUri('t2_3.mp4'),
+    trans_3_4: encodeOptionalMp4DataUri('t3_4.mp4'),
+    trans_4_5: encodeOptionalMp4DataUri('t4_5.mp4'),
+    trans_5_6: encodeOptionalMp4DataUri('t5_6.mp4'),
+    trans_6_7: encodeOptionalMp4DataUri('t6_7.mp4'),
+    trans_7_8: encodeOptionalMp4DataUri('t7_8.mp4'),
     trans_8_9: encodeOptionalMp4DataUri('t8_9.mp4'),
   };
 
@@ -104,6 +109,7 @@ async function build() {
   const assetScript = `window.__TWINFLOW_ASSETS__=${JSON.stringify(assets)};`;
 
   const finalHtml = templateHtml
+    .replace(/src="(assets\/field\/[\w-]+\.webp)"/g, (_, file) => `src="${encodeWebpDataUri(file, rootDir)}"`)
     .replace('/*__INLINE_CSS__*/', () => cssCode)
     .replace('/*__INLINE_ASSETS__*/', () => assetScript)
     .replace('/*__INLINE_JS__*/', () => jsCode);
