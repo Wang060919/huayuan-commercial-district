@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { existsSync } from 'node:fs';
 import { mkdtemp, writeFile, readFile, stat, rm, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -10,14 +11,19 @@ import { ALL_EXTENSIONS, EXTTextureWebP } from '@gltf-transform/extensions';
 import { dedup, prune, draco } from '@gltf-transform/functions';
 import draco3d from 'draco3dgltf';
 import { optimizeCar } from './optimize-car.mjs';
+import { fitShowroom } from './showroom.mjs';
 
 const execFileAsync = promisify(execFile);
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(scriptDir, '..');
 const hasCliArgs = Boolean(process.argv[2]);
+const defaultInputCandidates = [
+  resolve(projectRoot, '../新版-Colab升级优化版/花园路商圈·Colab升级版.glb'),
+  resolve(projectRoot, '../../_archive/legacy-binaries/新版-Colab原始源/花园路商圈·Colab升级版.glb'),
+];
 const inputPath = resolve(
-  process.argv[2] || resolve(projectRoot, '../新版-Colab升级优化版/花园路商圈·Colab升级版.glb'),
+  process.argv[2] || defaultInputCandidates.find((p) => existsSync(p)) || defaultInputCandidates[0],
 );
 const outputPath = resolve(
   process.argv[3] || resolve(projectRoot, '../新版-Colab升级优化版/花园路商圈·Colab升级版-web.glb'),
@@ -29,8 +35,6 @@ if (inputPath === outputPath) {
 }
 
 const DEAD_LIT_TEXTURE_RE = /^(?:clay|office|porcelain|cream|works)-lit$/i;
-const SHOWROOM_INTERIOR_RE =
-  /^(?:正弘展车 · )?(?:interior_light|interior_dark|leather|steering_.*|carbon_fibre_trim|carbon fibre|carpet)$/i;
 
 function collectUsedTexCoords(material, { forceTexCoord0 = true } = {}) {
   const used = new Set(forceTexCoord0 ? [0] : []); // Preserve TEXCOORD_0 for building/road procedural shaders
@@ -123,10 +127,8 @@ function disposeNodeSubtree(node, root) {
   return { disposedNodes: nodesToDispose.length, disposedMeshes };
 }
 
-/**
- * Removes occluded/hidden nodes offline (hidden dessert sign and showroom Ferrari cabin interior),
- * keeping Colab_GI_Carrier and all exterior showroom car parts intact.
- */
+// The showroom convertible has an open top. Its cabin is visible through
+// the centre pane, including the floor and the backs of the wheel wells.
 function cleanupSceneNodes(doc) {
   const root = doc.getRoot();
   const allNodes = root.listNodes();
@@ -145,47 +147,23 @@ function cleanupSceneNodes(doc) {
     return name !== 'Colab_GI_Carrier' && name.includes('甜品') && name.includes('独立店招');
   });
 
-  const interiorMatchSet = new Set(
-    [...showroomNodes].filter(
-      (n) =>
-        n.getName() !== 'Colab_GI_Carrier' &&
-        (SHOWROOM_INTERIOR_RE.test(n.getName()) ||
-          (n.getMesh() && SHOWROOM_INTERIOR_RE.test(n.getMesh().getName()))),
-    ),
-  );
-  const interiorTargets = [...interiorMatchSet].filter((n) => {
-    for (let p = n.listParents().find((x) => x.propertyType === PropertyType.NODE); p; ) {
-      if (interiorMatchSet.has(p)) return false;
-      p = p.listParents().find((x) => x.propertyType === PropertyType.NODE);
-    }
-    return true;
-  });
-
   let removedDessert = 0;
   for (const node of dessertTargets) {
     removedDessert += disposeNodeSubtree(node, root).disposedNodes;
   }
 
-  let removedShowroomInterior = 0;
-  for (const node of interiorTargets) {
-    removedShowroomInterior += disposeNodeSubtree(node, root).disposedNodes;
-  }
-
-  const remainingShowroomNodes = new Set(
-    root.listNodes().filter((n) => showroomNodes.has(n)),
-  );
   const showroomMeshes = new Set();
-  for (const n of remainingShowroomNodes) {
+  for (const n of showroomNodes) {
     const mesh = n.getMesh();
     if (
       mesh &&
-      mesh.listParents().every((p) => p === root || remainingShowroomNodes.has(p))
+      mesh.listParents().every((p) => p === root || showroomNodes.has(p))
     ) {
       showroomMeshes.add(mesh);
     }
   }
 
-  return { removedDessert, removedShowroomInterior, showroomMeshes };
+  return { removedDessert, showroomMeshes };
 }
 
 async function hasAlphaChannel(tmpFile) {
@@ -294,6 +272,7 @@ async function main() {
   const deadStats = unbindDeadTextures(doc);
   const dedupedTextures = deduplicateTexturesByHash(doc);
   const nodeStats = cleanupSceneNodes(doc);
+  fitShowroom(root);
 
   let strippedTangents = 0;
   let strippedTexcoords = 0;
@@ -378,7 +357,7 @@ async function main() {
     `GLB 优化完成 (${elapsed}s): ${(inBytes / 1048576).toFixed(2)} MiB (${inBytes} B) -> ${(outBytes.byteLength / 1048576).toFixed(2)} MiB (${outBytes.byteLength} B)` +
       ` | 纹理: ${beforeTexCount} -> ${afterTexCount} (${(beforeTexBytes / 1048576).toFixed(2)} MiB -> ${(afterTexBytes / 1048576).toFixed(2)} MiB, 去重 ${dedupedTextures}, 解绑路湿 ${deadStats.unboundRoadOrm}/lit ${deadStats.unboundLit})` +
       ` | Primitives: ${beforePrims} -> ${afterPrims}` +
-      ` | 移除节点: 甜品店招 ${nodeStats.removedDessert}, 展车内饰 ${nodeStats.removedShowroomInterior}` +
+      ` | 移除节点: 甜品店招 ${nodeStats.removedDessert}` +
       ` | 移除 TANGENT: ${strippedTangents}, TEXCOORD: ${strippedTexcoords}` +
       ` | WebP 转换: ${webpStats.converted} 张 (省 ${(webpStats.savedBytes / 1048576).toFixed(2)} MiB)`,
   );
