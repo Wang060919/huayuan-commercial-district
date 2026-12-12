@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#211811">
+<title>暖食 · 正弘 B1 | TwinFlow</title>
+<style>##STYLE##</style>
+</head>
+<body>
+<canvas tabindex="0" aria-label="暖食店三维漫游，拖动旋转视角，滚轮或方向键移动"></canvas>
+<div id="hud">
+  <header>
+    <div class="brand glass">
+      <svg viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21h30C31 34 10 34 5 21Zm9 13h12M19 16c5-5-5-6 1-12M12 16c4-4-4-5 0-9M27 16c4-4-4-5 0-9"/></svg>
+      <b>暖食</b><span>正弘 B1</span>
+    </div>
+    <div id="tools" class="glass">
+      <button id="toCity" hidden data-icon="back">返回商圈</button>
+      <button id="floorplan" data-icon="plan" aria-expanded="false">桌位</button>
+      <button id="help" data-icon="help" title="操作说明" aria-label="操作说明"></button>
+      <button id="hide" data-icon="hide" title="隐藏界面  H" aria-label="隐藏界面"></button>
+      <button id="fullscreen" data-icon="expand" title="全屏  F" aria-label="全屏"></button>
+    </div>
+  </header>
+  <section id="map" hidden aria-label="堂食座位三维总览">
+    <div id="plan"></div>
+    <div class="glass caption"><strong>5 桌 · 14 席</strong><p id="mapNote"></p><button data-close data-icon="close" aria-label="退出总览"></button></div>
+  </section>
+  <section class="glass panel" id="tips" hidden>
+    <div class="heading"><strong>自由漫游</strong><button data-close data-icon="close" aria-label="关闭"></button></div>
+    <dl><dt>转头</dt><dd>按住画面拖动</dd>
+    <dt>移动</dt><dd>滚轮、方向键或 WASD</dd>
+    <dt>看桌位</dt><dd>点击店内餐桌或总览中的桌号</dd>
+    <dt>看细节</dt><dd>按数字 1 至 6 切换机位，H 隐藏界面</dd>
+    <dt>手机</dt><dd>单指转头，用左下角摇杆行走</dd></dl>
+    <p>暖食为 TwinFlow 模拟商户。布局和菜单为演示设计，桌型取自项目数据。</p>
+  </section>
+  <div id="joystick" aria-label="行走摇杆"><div></div></div>
+  <div id="hint" hidden role="status"></div>
+  <div id="route" class="glass" hidden>
+    <div><strong id="routeTitle"></strong><small id="routeNote"></small></div>
+    <button id="action" hidden></button>
+    <button id="dismiss" data-icon="close" aria-label="关闭提示"></button>
+  </div>
+  <nav aria-label="室内机位" class="glass">
+    <button id="tour" data-icon="play">跟随导览</button>
+    <div id="views">
+      <button data-key="home">门前</button><button data-key="door">入店</button>
+      <button data-key="desk">核销台</button><button data-key="left">卡座</button>
+      <button data-key="right">月窗</button><button data-key="cook">明档</button>
+    </div>
+  </nav>
+  <div id="progress"><i></i></div>
+</div>
+<button id="restore" hidden data-icon="show" aria-label="显示界面" title="显示界面  H"></button>
+<div id="loading"><b>暖 食</b><span>正弘 B1 · 正在进入三维空间</span><i></i><button hidden id="retry">重新加载</button></div>
+<script type="application/json" id="roomLayout">##LAYOUT##</script>
+##ASSETS##
+</body></html>
