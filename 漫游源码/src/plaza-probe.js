@@ -3,6 +3,7 @@
 const FAR_OR_FRINGE_RE = /^(?:远城区|研究区外|范围外)/;
 
 function bakePointProbe(T, renderer, scene, subjects, position, extraHidden, pmremGenerator) {
+  if (renderer.getContext?.()?.isContextLost?.()) return null;
   const raw = new T.WebGLCubeRenderTarget(128, { type: T.HalfFloatType, generateMipmaps: false });
   const camera = new T.CubeCamera(0.22, 450, raw);
   camera.position.set(position[0], position[1], position[2]);
@@ -15,18 +16,21 @@ function bakePointProbe(T, renderer, scene, subjects, position, extraHidden, pmr
   }
   const prevShadows = renderer.shadowMap.enabled;
   const ownBaker = !pmremGenerator;
-  let filtered, baker;
+  let filtered = null, baker;
   try {
     renderer.shadowMap.enabled = false;
     for (const o of hiddenList) o.visible = false;
     camera.update(renderer, scene);
-    baker = pmremGenerator ?? new T.PMREMGenerator(renderer);
-    filtered = baker.fromCubemap(raw.texture);
+    if (!renderer.getContext?.()?.isContextLost?.()) {
+      baker = pmremGenerator ?? new T.PMREMGenerator(renderer);
+      filtered = baker.fromCubemap(raw.texture);
+    }
   } finally {
     for (const o of hiddenList) o.visible = true;
     renderer.shadowMap.enabled = prevShadows;
-    if (ownBaker) baker?.dispose();
-    raw.dispose();
+    const lost = renderer.getContext?.()?.isContextLost?.();
+    if (!lost && ownBaker) baker?.dispose();
+    if (!lost) raw.dispose();
   }
   return filtered;
 }
@@ -62,36 +66,55 @@ export function prepareEntranceProbes(scene) {
   return { subjects, materials, guomaoSubjects, guomaoMaterials };
 }
 
-export function captureEntrance(T, renderer, scene, { pmremGenerator = null } = {}) {
+export function createEntranceProbeStepper(T, renderer, scene, { pmremGenerator = null } = {}) {
   const { subjects, materials, guomaoSubjects, guomaoMaterials } = prepareEntranceProbes(scene);
   const extraHidden = [];
   scene.traverse((o) => {
-    if (!o.visible) return;
     if (o.userData?.detailTier === 'micro' || FAR_OR_FRINGE_RE.test(o.name || '')) {
       extraHidden.push(o);
     }
   });
 
   let guomaoFiltered = null;
-  if (guomaoSubjects.length) {
+  let guomaoDone = false;
+  function bakeGuomao() {
+    if (guomaoDone) return guomaoFiltered;
+    guomaoDone = true;
+    if (renderer.getContext?.()?.isContextLost?.() || !guomaoSubjects.length) return null;
     guomaoFiltered = bakePointProbe(T, renderer, scene, guomaoSubjects, [212.0, 2.5, 612.0], extraHidden, pmremGenerator);
-    for (const finish of guomaoMaterials) {
-      finish.userData.guomaoProbe = true;
-      finish.envMap = guomaoFiltered.texture;
-      finish.envMapIntensity = 0.92;
-      finish.needsUpdate = true;
+    if (guomaoFiltered) {
+      for (const finish of guomaoMaterials) {
+        finish.userData.guomaoProbe = true;
+        finish.envMapIntensity = 0.92;
+      }
     }
+    return guomaoFiltered;
   }
 
   let filtered = null;
-  if (subjects.length) {
+  let entranceDone = false;
+  function bakeEntrance() {
+    if (entranceDone) return filtered;
+    entranceDone = true;
+    if (renderer.getContext?.()?.isContextLost?.() || !subjects.length) return null;
     filtered = bakePointProbe(T, renderer, scene, subjects, [218.6, 4.8, -737.6], extraHidden, pmremGenerator);
-    for (const finish of materials) {
-      finish.userData.entranceProbe = true;
-      finish.envMap = filtered.texture;
-      finish.envMapIntensity = /(绯红|暗红)/.test(finish.name) ? 0.82 : 0.69;
-      finish.needsUpdate = true;
+    if (filtered) {
+      for (const finish of materials) {
+        finish.userData.entranceProbe = true;
+        finish.envMapIntensity = /(绯红|暗红)/.test(finish.name) ? 0.82 : 0.69;
+      }
     }
+    return filtered;
   }
-  return { entrance: filtered, guomao: guomaoFiltered };
+
+  function finish() {
+    return { entrance: bakeEntrance(), guomao: bakeGuomao() };
+  }
+
+  return { bakeGuomao, bakeEntrance, finish };
+}
+
+export function captureEntrance(T, renderer, scene, { pmremGenerator = null } = {}) {
+  if (renderer.getContext?.()?.isContextLost?.()) return { entrance: null, guomao: null };
+  return createEntranceProbeStepper(T, renderer, scene, { pmremGenerator }).finish();
 }

@@ -279,23 +279,52 @@
   <form method="dialog"><button autofocus>关闭</button></form>
 </dialog>
 
-<script type="application/octet-stream" id="carbytes" data-compression="gzip">##carbytes##</script><script type="application/octet-stream" id="dracoJS" data-compression="gzip">##dracoJS##</script><script type="application/octet-stream" id="dracoWASM" data-compression="gzip">##dracoWASM##</script><script type="application/octet-stream" id="modelbytes" data-compression="##GLBCOMP##">##GLB##</script><script type="text/plain" id="opsWorkerJS">##OPSWORKER##</script><script type="application/octet-stream" id="appJS" data-compression="gzip">##JS##</script><script>
-(async () => {
-  const el = document.getElementById('appJS');
-  const b64 = el.textContent.trim();
-  el.textContent = '';
-  const u8 = Uint8Array.fromBase64
-    ? Uint8Array.fromBase64(b64)
-    : Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  const buf = el.dataset.compression === 'gzip'
-    ? await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-    : u8.buffer;
-  const s = document.createElement('script');
-  s.textContent = new TextDecoder().decode(buf);
-  document.body.appendChild(s);
-})().catch((err) => {
-  console.error(err);
-  const t = document.getElementById('loadingText');
-  if (t) t.textContent = '模型脚本解压失败，请使用现代桌面浏览器。';
-});
-</script></body></html>
+<script type="text/plain" id="opsWorkerJS">##OPSWORKER##</script><script type="application/octet-stream" id="dracoJS" data-compression="gzip">##dracoJS##</script><script type="application/octet-stream" id="dracoWASM" data-compression="gzip">##dracoWASM##</script><script type="application/octet-stream" id="appJS" data-compression="gzip">##JS##</script><script>
+(() => {
+  const domReady = document.readyState === 'loading'
+    ? new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true }))
+    : Promise.resolve();
+  async function inflateEl(id) {
+    const el = document.getElementById(id);
+    if (!el) throw new Error('Missing payload element #' + id);
+    const comp = el.dataset.compression || '';
+    const b64 = el.textContent.trim();
+    el.textContent = '';
+    el.remove();
+    const u8 = Uint8Array.fromBase64
+      ? Uint8Array.fromBase64(b64)
+      : Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    return comp
+      ? new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream(comp))).arrayBuffer()
+      : u8.buffer;
+  }
+  const showBootError = (() => {
+    let logged = false;
+    return (err) => {
+      if (logged) return;
+      logged = true;
+      console.error(err);
+      const t = document.getElementById('loadingText');
+      if (t) t.textContent = '模型脚本解压失败，请使用现代桌面浏览器。';
+    };
+  })();
+  const appPromise = inflateEl('appJS');
+  const dracoJS = inflateEl('dracoJS');
+  const dracoWASM = inflateEl('dracoWASM');
+  appPromise.catch(showBootError);
+  dracoJS.catch(() => {});
+  dracoWASM.catch(() => {});
+  window.__twinPreload = { domReady, dracoJS, dracoWASM };
+  window.__twinBootModel = () => {
+    delete window.__twinBootModel;
+    const modelPromise = inflateEl('modelbytes');
+    modelPromise.catch(() => {});
+    window.__twinPreload.modelbytes = modelPromise;
+    appPromise.then((buf) => {
+      const s = document.createElement('script');
+      s.textContent = new TextDecoder().decode(buf);
+      document.head.appendChild(s);
+    }).catch(showBootError);
+  };
+})();
+</script><script type="application/octet-stream" id="modelbytes" data-compression="##GLBCOMP##">##GLB##</script><script>window.__twinBootModel?.();</script><script type="application/octet-stream" id="contextData" data-compression="gzip">##contextData##</script><script type="application/octet-stream" id="storefrontTex">##storefrontTex##</script><script type="application/octet-stream" id="carbytes" data-compression="gzip">##carbytes##</script></body></html>

@@ -1116,7 +1116,6 @@ function assembleHeroCar(scene, hero) {
 
 export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null, options = {}) {
   const { lazyDetail = false, groundCandidates = null, onHydrated = null } = options;
-  hideOfflineTraffic(cityAsset);
 
   let hero = null, wheels = [], rearMesh = null, rearProxy = null;
   let heroLoadPromise = null;
@@ -1228,6 +1227,7 @@ export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null
       polygonOffsetFactor: -1,
     }),
   );
+  sculptureGround.userData.detailTier = 'micro';
   sculptureGround.rotation.x = -Math.PI / 2;
   sculptureGround.rotation.z = 0.75;
   sculptureGround.position.set(218.55, 0.537, -737.62);
@@ -1282,7 +1282,11 @@ export async function makeStreetLife(scene, bytes, cityAsset, heroPromise = null
       if (showContacts) peopleApi.update(t);
     }
   }
-  update(0);
+  if (lazyDetail) {
+    update(0, 1, 1, 0, { x: 955, y: 747, z: 1540 }, false);
+  } else {
+    update(0);
+  }
   return {
     update,
     track: traffic.track,

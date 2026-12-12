@@ -287,6 +287,7 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
       badges.delete(id);
     }
     const document = tagList.ownerDocument;
+    const toMeasure = [];
     for (const id of ids) {
       const entity = getEntity(id);
       let badge = badges.get(id);
@@ -329,10 +330,19 @@ export function createOpsOverlay(scene, camera, { labelsLayer, leaderSvg, tagLis
       }
       badge.needsMeasure ||= changed;
       if (root.visible && badge.needsMeasure) {
+        toMeasure.push(badge);
+      }
+    }
+    if (toMeasure.length) {
+      for (const badge of toMeasure) {
         setBadgeHidden(badge, false);
+      }
+      for (const badge of toMeasure) {
         badge.width = badge.button.offsetWidth;
         badge.height = badge.button.offsetHeight;
         badge.needsMeasure = badge.width === 0;
+      }
+      for (const badge of toMeasure) {
         setBadgeHidden(badge, true);
       }
     }

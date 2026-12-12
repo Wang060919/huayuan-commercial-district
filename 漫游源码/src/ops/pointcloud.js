@@ -3,11 +3,92 @@ import { groundYAt } from './network.js';
 
 const MAX_HEAT_NODES = 16;
 const POINT_COUNT = 65000;
+const TRAIL_POINT_COUNT = 18600;
+const CLOSURE_POINT_COUNT = 2400;
 const SCAN_SECONDS = 0.85;
 const EXCLUDED = /TwinFlow_|步行者|足底接触影|车体|灯面|SkyDome|细雨|湿雾|水膜|动态信号|车流|(?:^|[^a-z])(?:rain|mist|drizzle|sedan|suv|bus|hero)/i;
 const INTERIORS = /展厅|橱窗|室内|桌椅|陈列|扶梯|书架|吊灯|踢脚|倒角|座椅|轮胎|内饰|leather|interior|Colab_GI_Carrier/i;
 const LANDMARKS = /双塔|正弘.*塔楼|国贸.*(?:360.*塔|北塔|南塔|塔楼)|钟楼/;
 const LUMA = new THREE.Vector3(0.2126, 0.7152, 0.0722);
+
+export const BUILDING_HEAT_ZONES = [
+  {
+    id: 'zhenghong',
+    storeIds: ['S01', 'S02', 'S03'],
+    primaryStoreId: 'S01',
+    x0: 67, x1: 219, z0: -763, z1: -529, baseY: 0, topY: 189, feather: 3.5,
+    sampleCount: 14000,
+    towerSplitY: 36, towerSamples: 9500,
+    towerCenters: [[132, -698], [132, -582]],
+    podiumOuter: { xMin: 86, xMax: 194, zMin: -738, zMax: -546, roofY: 30 },
+  },
+  {
+    id: 'S04',
+    storeIds: ['S04'],
+    primaryStoreId: 'S04',
+    x0: 192, x1: 209, z0: -484, z1: -462, baseY: 0, topY: 22, feather: 2.5,
+    sampleCount: 2000,
+  },
+  {
+    id: 'S05',
+    storeIds: ['S05'],
+    primaryStoreId: 'S05',
+    x0: 211, x1: 223, z0: -404, z1: -303, baseY: 0, topY: 18, feather: 2.8,
+    sampleCount: 3800,
+  },
+  {
+    id: 'S06',
+    storeIds: ['S06'],
+    primaryStoreId: 'S06',
+    x0: 139, x1: 222, z0: -244, z1: -170, baseY: 0, topY: 19, feather: 2.8,
+    sampleCount: 3000,
+  },
+  {
+    id: 'S07_S08',
+    storeIds: ['S07', 'S08'],
+    primaryStoreId: 'S08',
+    x0: 275, x1: 346, z0: -247, z1: -215, baseY: 0, topY: 18, feather: 2.8,
+    sampleCount: 3400,
+  },
+  {
+    id: 'S09',
+    storeIds: ['S09'],
+    primaryStoreId: 'S09',
+    x0: 269, x1: 280, z0: 162, z1: 181, baseY: 0, topY: 27, feather: 2.5,
+    sampleCount: 1600,
+  },
+  {
+    id: 'S10',
+    storeIds: ['S10'],
+    primaryStoreId: 'S10',
+    x0: 284, x1: 355, z0: 234, z1: 362, baseY: 0, topY: 15, feather: 3.0,
+    sampleCount: 4000,
+  },
+  {
+    id: 'guomao_south_tower',
+    storeIds: ['S11', 'S12'],
+    primaryStoreId: 'S11',
+    x0: 175, x1: 222, z0: 567, z1: 602, baseY: 0, topY: 114, feather: 3.0,
+    sampleCount: 3700,
+    minTriArea: 0.15,
+  },
+  {
+    id: 'guomao_north_tower',
+    storeIds: ['S11', 'S12'],
+    primaryStoreId: 'S11',
+    x0: 143, x1: 198, z0: 429, z1: 470, baseY: 0, topY: 118, feather: 3.0,
+    sampleCount: 3700,
+    minTriArea: 0.15,
+  },
+  {
+    id: 'guomao_podium',
+    storeIds: ['S11', 'S12'],
+    primaryStoreId: 'S11',
+    x0: 14, x1: 224, z0: 474, z1: 686, baseY: 0, topY: 27, feather: 3.5,
+    sampleCount: 4800,
+    minTriArea: 0.15,
+  },
+];
 
 function linearColor(hex) {
   const { r, g, b } = new THREE.Color(hex);
@@ -25,7 +106,9 @@ const palette = {
   horizon: linearColor(0x5e4f5c),
   warmHorizon: linearColor(0x745a62),
   amber: linearColor(0xfbbf24),
-  coral: linearColor(0xfb7185),
+  warmAmber: linearColor(0xf59e0b),
+  coral: linearColor(0xf43f5e),
+  emerald: linearColor(0x10b981),
   mint: linearColor(0x34d399),
 };
 
@@ -86,9 +169,9 @@ function surfaceMaterial(uniforms) {
       }
     `,
     fragmentShader: `
-      uniform vec4 uHeatPos[${MAX_HEAT_NODES}], uHeatMeta[${MAX_HEAT_NODES}];
+      uniform vec4 uHeatPos[${MAX_HEAT_NODES}], uHeatExt[${MAX_HEAT_NODES}], uHeatMeta[${MAX_HEAT_NODES}];
       uniform sampler2D uFringeRoadGlow;
-      uniform float uFringeRadius, uHasRoadGlow, uDotSpacing;
+      uniform float uFringeRadius, uHasRoadGlow, uDotSpacing, uTime;
       varying vec3 vCloudWorld, vCloudNormal;
       varying float vCloudClass, vCloudLuma;
 
@@ -104,6 +187,11 @@ function surfaceMaterial(uniforms) {
       float vein(float d, float width) {
         float aa = max(0.16, fwidth(d) * 0.55);
         return 1.0 - smoothstep(width, width + aa, abs(d));
+      }
+
+      float boxFalloff(vec2 p, vec2 center, vec2 halfExt, float feather) {
+        vec2 d = max(abs(p - center) - halfExt, vec2(0.0));
+        return 1.0 - smoothstep(0.0, max(0.5, feather), length(d));
       }
 
       vec3 roads(vec2 p) {
@@ -125,24 +213,30 @@ function surfaceMaterial(uniforms) {
           + ${palette.ice} * blue;
       }
 
-      vec3 heatWash(vec3 world, vec3 normal) {
+      vec3 groundWash(vec3 world) {
         vec3 light = vec3(0.0);
         for (int i = 0; i < ${MAX_HEAT_NODES}; i++) {
+          vec4 he = uHeatExt[i];
+          if (he.w < 0.5) continue;
           vec4 hp = uHeatPos[i], hm = uHeatMeta[i];
-          if (hm.w < 0.5) continue;
-          vec3 delta = hp.xyz - world;
-          vec3 stretch = delta * vec3(1.0, 1.28, 1.0);
-          float d2 = dot(stretch, stretch), reach = hp.w * 1.2;
-          if (d2 >= reach * reach) continue;
-          float dist = sqrt(d2);
-          float falloff = 1.0 - smoothstep(0.0, reach, dist);
-          float facing = 0.36 + 0.64 * max(0.0, dot(normal, delta / max(length(delta), 0.01)));
-          float hot = hm.w < 1.5 ? max(0.52, hm.x) : hm.w < 2.5 ? 0.0 : max(hm.x, hm.z);
-          float intensity = max(hot, hm.w > 1.5 && hm.w < 2.5 ? max(0.47, hm.y) : hm.y);
-          vec3 hue = hot > 0.0
-            ? mix(${palette.amber}, ${palette.coral}, smoothstep(0.1, 0.9, dist / hp.w) * 0.8)
-            : ${palette.mint};
-          light += hue * intensity * falloff * falloff * facing * 0.92;
+          if (he.w < 1.5) {
+            float hot = hm.x;
+            float intensity = max(hot, hm.y);
+            if (intensity < 0.015) continue;
+            float apron = boxFalloff(world.xz, hp.xz, he.xy, 12.0);
+            if (apron <= 0.001) continue;
+            vec3 hue = hot > 0.01 ? ${palette.amber} : ${palette.mint};
+            light += hue * intensity * apron * apron * 0.16;
+          } else {
+            float closure = hm.z;
+            if (closure < 0.015) continue;
+            float dist = length(world.xz - hp.xz);
+            float reach = max(1.0, he.x);
+            if (dist >= reach) continue;
+            float falloff = 1.0 - smoothstep(0.0, reach, dist);
+            float pulse = 0.75 + 0.25 * sin(uTime * 3.4 + hm.w);
+            light += ${palette.coral} * closure * falloff * falloff * pulse * 0.92;
+          }
         }
         return light;
       }
@@ -172,10 +266,64 @@ function surfaceMaterial(uniforms) {
         vec3 point = mix(${palette.silver}, ${palette.ice}, 0.36 + 0.23 * rim);
         point = mix(point, vec3(1.0), up * (0.45 + 0.46 * rim));
         float density = ground ? 0.20 : tower ? 0.95 + 0.58 * up : 0.71;
+        float floorGain = tower ? 0.11 : 0.035;
+        float contourGain = tower ? 0.76 : 0.28;
+        vec3 rimWash = vec3(0.0);
+
+        if (!ground && !outer) {
+          float bestScore = 0.0;
+          float bestStrength = 0.0;
+          float bestHot = 0.0;
+          float bestHNorm = 0.0;
+          float bestPhase = 0.0;
+          for (int i = 0; i < ${MAX_HEAT_NODES}; i++) {
+            vec4 he = uHeatExt[i];
+            if (he.w < 0.5 || he.w > 1.5) continue;
+            vec4 hp = uHeatPos[i];
+            vec4 hm = uHeatMeta[i];
+            float hot = hm.x;
+            float intensity = max(hot, hm.y);
+            if (intensity < 0.015) continue;
+            float plan = boxFalloff(world.xz, hp.xz, he.xy, he.z);
+            if (plan <= 0.001) continue;
+            float vMask = smoothstep(-1.5, 1.2, world.y - hp.y) * (1.0 - smoothstep(hp.w, hp.w + 6.0, world.y));
+            float hNorm = clamp((world.y - hp.y) / max(75.0, hp.w - hp.y), 0.0, 1.0);
+            float strength = plan * vMask * intensity;
+            float score = strength + (hot > 0.01 ? 0.25 : 0.0) + hp.w * 0.0002;
+            if (score > bestScore) {
+              bestScore = score;
+              bestStrength = strength;
+              bestHot = hot;
+              bestHNorm = hNorm;
+              bestPhase = hm.w;
+            }
+          }
+          if (bestStrength > 0.001) {
+            float facade = 1.0 - axis.y;
+            float w = clamp(bestStrength, 0.0, 1.0);
+            float isHot = step(0.01, bestHot);
+            vec3 heatColor = isHot > 0.5
+              ? mix(${palette.warmAmber}, ${palette.coral}, smoothstep(0.08, 0.86, bestHNorm))
+              : mix(${palette.emerald}, ${palette.ice}, smoothstep(0.15, 0.95, bestHNorm) * 0.35);
+            float wave = 0.5 + 0.5 * sin(bestHNorm * 8.0 - uTime * (isHot > 0.5 ? 2.4 : 1.35) + bestPhase);
+            float scanDist = fract(bestHNorm - uTime * (isHot > 0.5 ? 0.22 : 0.14) + bestPhase * 0.13) - 0.5;
+            float scanBand = exp(-scanDist * scanDist * 38.0) * (isHot > 0.5 ? 1.0 : 0.65);
+
+            base = mix(base, heatColor * (0.075 + 0.065 * facade + 0.035 * bestHNorm), w * 0.86);
+            vec3 coloredPoint = mix(heatColor * (1.02 + 0.18 * scanBand), vec3(1.0, 0.96, 0.90), 0.06 * rim + 0.12 * scanBand);
+            point = mix(point, coloredPoint, w * 0.96);
+
+            float lift = 1.0 + w * (0.14 + 0.20 * wave + 0.32 * scanBand);
+            density *= mix(1.0, 1.12 * lift, w);
+            floorGain = mix(floorGain, tower ? 0.16 : 0.09, w);
+            contourGain = mix(contourGain, tower ? 0.88 : 0.56, w);
+            rimWash = heatColor * (pow(rim, 1.85) * (0.28 + 0.18 * facade) + scanBand * (0.16 + 0.12 * facade)) * w * lift;
+          }
+        }
+
         vec3 color = base + point * density * (dots + 0.40 * trace);
-        color += point * (floorRing * (tower ? 0.11 : 0.035) + contour * (tower ? 0.76 : 0.28));
-        if (ground) color += roads(world.xz);
-        if (!outer) color += heatWash(world, n);
+        color += point * (floorRing * floorGain + contour * contourGain) + rimWash;
+        if (ground) color += roads(world.xz) + groundWash(world);
         float distanceFog = max(0.0, metres - 950.0) / 6800.0;
         float haze = 1.0 - exp(-distanceFog * distanceFog * 1.5);
         gl_FragColor = vec4(mix(color, mix(${palette.upper}, ${palette.horizon}, 0.38), haze), 1.0);
@@ -304,35 +452,235 @@ function buildCityProxy(roots, material) {
   return city;
 }
 
-function buildParticles(uniforms) {
-  const positions = new Float32Array(POINT_COUNT * 3);
-  const seeds = new Float32Array(POINT_COUNT * 3);
-  const hubSources = [0, 4, 10, 11, 12, 12];
-  let state = 20261206;
-  const random = () => {
+function createPrng(seed = 20261206) {
+  let state = seed >>> 0;
+  return () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return state / 4294967296;
   };
-  for (let i = 0; i < POINT_COUNT; i++) {
-    // Interleave the streams so a reduced draw range keeps every active hub.
-    const source = i % 31;
-    const node = source < 9 ? MAX_HEAT_NODES : source < 25 ? source - 9 : hubSources[source - 25];
-    const trail = node === MAX_HEAT_NODES;
-    const ring = !trail && random() < 0.24;
-    const theta = random() * Math.PI * 2;
-    const radius = ring ? 0.54 + random() * 0.42 : Math.sqrt(random()) * 0.94;
-    const height = Math.pow(random(), 0.78);
-    const k = i * 3;
-    positions[k] = trail ? 244 + (random() - 0.5) * 22 : Math.cos(theta) * radius;
-    positions[k + 1] = trail ? 1.1 + random() * 3.2 : height;
-    positions[k + 2] = trail ? -911 + random() * 1680 : Math.sin(theta) * radius;
-    seeds[k] = random();
-    seeds[k + 1] = node;
-    seeds[k + 2] = Number(ring);
+}
+
+function makeSubBucket() {
+  return { arrs: [], offsets: [], nx: [], ny: [], nz: [], cumWeights: [], totalWeight: 0 };
+}
+
+function pushTriangle(bucket, arr, offset, unx, uny, unz, weight) {
+  bucket.totalWeight += weight;
+  bucket.arrs.push(arr);
+  bucket.offsets.push(offset);
+  bucket.nx.push(unx);
+  bucket.ny.push(uny);
+  bucket.nz.push(unz);
+  bucket.cumWeights.push(bucket.totalWeight);
+}
+
+function pickWeightedIndex(cumWeights, target) {
+  let lo = 0, hi = cumWeights.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cumWeights[mid] < target) lo = mid + 1;
+    else hi = mid;
   }
+  return lo;
+}
+
+function collectZoneBuckets(city) {
+  const buckets = BUILDING_HEAT_ZONES.map((zone) => ({
+    zone,
+    main: makeSubBucket(),
+    tower: zone.towerSplitY != null ? makeSubBucket() : null,
+  }));
+  for (const mesh of city?.children ?? []) {
+    if (!mesh.name.endsWith('_2') && !mesh.name.endsWith('_3')) continue;
+    const posAttr = mesh.geometry?.getAttribute('position');
+    if (!posAttr) continue;
+    const arr = posAttr.array;
+    for (let t = 0; t + 8 < arr.length; t += 9) {
+      const ax = arr[t], ay = arr[t + 1], az = arr[t + 2];
+      const bx = arr[t + 3], by = arr[t + 4], bz = arr[t + 5];
+      const cx = arr[t + 6], cy = arr[t + 7], cz = arr[t + 8];
+      const mx = (ax + bx + cx) / 3, my = (ay + by + cy) / 3, mz = (az + bz + cz) / 3;
+      if (my < 1.2) continue;
+      const ex = bx - ax, ey = by - ay, ez = bz - az;
+      const fx = cx - ax, fy = cy - ay, fz = cz - az;
+      const nx = ey * fz - ez * fy, ny = ez * fx - ex * fz, nz = ex * fy - ey * fx;
+      const len = Math.hypot(nx, ny, nz);
+      const area = 0.5 * len;
+      if (len < 1e-4 || area < 0.02) continue;
+      const unx = nx / len, uny = ny / len, unz = nz / len;
+      if (uny < -0.55) continue;
+
+      for (let bi = 0; bi < buckets.length; bi++) {
+        const bucket = buckets[bi];
+        const z = bucket.zone;
+        if (mx < z.x0 || mx > z.x1 || mz < z.z0 || mz > z.z1 || my > z.topY) continue;
+        if (area < (z.minTriArea ?? 0.02)) break;
+
+        let targetBucket = bucket.main;
+        if (z.towerSplitY != null && my > z.towerSplitY) {
+          if (z.towerCenters) {
+            const c0 = z.towerCenters[0], c1 = z.towerCenters[1];
+            const [tx, tz] = Math.abs(mz - c0[1]) <= Math.abs(mz - c1[1]) ? c0 : c1;
+            const dx = mx - tx, dz = mz - tz;
+            const nearShell = Math.abs(dx) > 15 || Math.abs(dz) > 22 || my > 176;
+            const outward = dx * unx + dz * unz > 0.08 || uny > 0.6;
+            if (!nearShell || !outward) break;
+          }
+          targetBucket = bucket.tower;
+        } else if (z.podiumOuter) {
+          const po = z.podiumOuter;
+          const nearShell = mx > po.xMax || mx < po.xMin || mz < po.zMin || mz > po.zMax || (my > po.roofY && uny > 0.6);
+          const outward = (mx - 143) * unx + (mz + 645) * unz > 0.05 || uny > 0.6;
+          if (!nearShell || !outward || area < 0.15) break;
+        } else if (z.id === 'guomao_north_tower') {
+          const outward = (mx - 170) * unx + (mz - 450) * unz > 0.05 || uny > 0.6;
+          if (!outward) break;
+        } else if (z.id === 'guomao_south_tower' && my > 26) {
+          const outward = (mx - 198) * unx + (mz - 584) * unz > 0.05 || uny > 0.6;
+          if (!outward) break;
+        }
+
+        const weight = area * (Math.abs(uny) < 0.65 ? 1.55 : 0.72);
+        pushTriangle(targetBucket, arr, t, unx, uny, unz, weight);
+        break;
+      }
+    }
+  }
+  return buckets;
+}
+
+function appendBoxFallbackPoints(zone, count, cursor, buffers, random) {
+  const { positions, normals, meta } = buffers;
+  const sx = zone.x1 - zone.x0, sz = zone.z1 - zone.z0, sy = Math.max(4, zone.topY - zone.baseY);
+  const wRoof = sx * sz * 0.72;
+  const wWallX = sz * sy * 1.55;
+  const wWallZ = sx * sy * 1.55;
+  const total = wRoof + 2 * wWallX + 2 * wWallZ;
+  let idx = cursor;
+  for (let i = 0; i < count; i++, idx++) {
+    let pick = random() * total;
+    let px, py, pz, nx = 0, ny = 0, nz = 0;
+    const u = random(), v = random();
+    if (pick < wRoof) {
+      px = zone.x0 + u * sx; pz = zone.z0 + v * sz; py = zone.topY + 0.35; ny = 1;
+    } else if ((pick -= wRoof) < wWallX) {
+      px = zone.x1 + 0.35; py = zone.baseY + 1 + u * (sy - 1); pz = zone.z0 + v * sz; nx = 1;
+    } else if ((pick -= wWallX) < wWallX) {
+      px = zone.x0 - 0.35; py = zone.baseY + 1 + u * (sy - 1); pz = zone.z0 + v * sz; nx = -1;
+    } else if ((pick -= wWallX) < wWallZ) {
+      px = zone.x0 + u * sx; py = zone.baseY + 1 + v * (sy - 1); pz = zone.z1 + 0.35; nz = 1;
+    } else {
+      px = zone.x0 + u * sx; py = zone.baseY + 1 + v * (sy - 1); pz = zone.z0 - 0.35; nz = -1;
+    }
+    const k3 = idx * 3, k4 = idx * 4;
+    positions[k3] = px; positions[k3 + 1] = py; positions[k3 + 2] = pz;
+    normals[k3] = nx; normals[k3 + 1] = ny; normals[k3 + 2] = nz;
+    meta[k4] = random(); meta[k4 + 1] = 0; meta[k4 + 2] = u < 0.08 || u > 0.92 ? 1 : 0; meta[k4 + 3] = random();
+  }
+  return idx;
+}
+
+function sampleSubBucketPoints(bucket, zone, count, cursor, buffers, random) {
+  if (count <= 0) return cursor;
+  if (!bucket || bucket.totalWeight <= 0) {
+    return appendBoxFallbackPoints(zone, count, cursor, buffers, random);
+  }
+  const { positions, normals, meta } = buffers;
+  const { arrs, offsets, nx, ny, nz, cumWeights, totalWeight } = bucket;
+  let idx = cursor;
+  for (let i = 0; i < count; i++, idx++) {
+    const triIdx = pickWeightedIndex(cumWeights, random() * totalWeight);
+    const arr = arrs[triIdx];
+    const t = offsets[triIdx];
+    const edgeBias = random() < 0.32 ? 1 : 0;
+    let b0, b1, b2;
+    if (edgeBias) {
+      const edge = Math.floor(random() * 3);
+      const s = random(), u = random() * 0.06, rem = 1 - u;
+      const a = s * rem, b = (1 - s) * rem;
+      if (edge === 0) { b0 = u; b1 = a; b2 = b; }
+      else if (edge === 1) { b0 = a; b1 = u; b2 = b; }
+      else { b0 = a; b1 = b; b2 = u; }
+    } else {
+      const r1 = Math.sqrt(random()), r2 = random();
+      b0 = 1 - r1; b1 = r1 * (1 - r2); b2 = r1 * r2;
+    }
+    const unx = nx[triIdx], uny = ny[triIdx], unz = nz[triIdx];
+    const lift = 0.28 + 0.18 * random();
+    const k3 = idx * 3, k4 = idx * 4;
+    positions[k3] = arr[t] * b0 + arr[t + 3] * b1 + arr[t + 6] * b2 + unx * lift;
+    positions[k3 + 1] = arr[t + 1] * b0 + arr[t + 4] * b1 + arr[t + 7] * b2 + uny * lift;
+    positions[k3 + 2] = arr[t + 2] * b0 + arr[t + 5] * b1 + arr[t + 8] * b2 + unz * lift;
+    normals[k3] = unx; normals[k3 + 1] = uny; normals[k3 + 2] = unz;
+    meta[k4] = random(); meta[k4 + 1] = 0; meta[k4 + 2] = edgeBias; meta[k4 + 3] = random();
+  }
+  return idx;
+}
+
+function shuffleParticleBuffers(positions, normals, meta, count, random) {
+  for (let i = count - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    if (i === j) continue;
+    const i3 = i * 3, j3 = j * 3;
+    for (let c = 0; c < 3; c++) {
+      const tp = positions[i3 + c]; positions[i3 + c] = positions[j3 + c]; positions[j3 + c] = tp;
+      const tn = normals[i3 + c]; normals[i3 + c] = normals[j3 + c]; normals[j3 + c] = tn;
+    }
+    const i4 = i * 4, j4 = j * 4;
+    for (let c = 0; c < 4; c++) {
+      const tm = meta[i4 + c]; meta[i4 + c] = meta[j4 + c]; meta[j4 + c] = tm;
+    }
+  }
+}
+
+function buildParticles(uniforms, city) {
+  const positions = new Float32Array(POINT_COUNT * 3);
+  const normals = new Float32Array(POINT_COUNT * 3);
+  const meta = new Float32Array(POINT_COUNT * 4);
+  const buffers = { positions, normals, meta };
+  const random = createPrng(20261206);
+  const buckets = collectZoneBuckets(city);
+
+  let cursor = 0;
+  for (const bucket of buckets) {
+    const z = bucket.zone;
+    if (bucket.tower) {
+      const towerCount = Math.min(z.towerSamples, z.sampleCount);
+      cursor = sampleSubBucketPoints(bucket.tower, z, towerCount, cursor, buffers, random);
+      cursor = sampleSubBucketPoints(bucket.main, z, z.sampleCount - towerCount, cursor, buffers, random);
+    } else {
+      cursor = sampleSubBucketPoints(bucket.main, z, z.sampleCount, cursor, buffers, random);
+    }
+  }
+
+  const trailCount = Math.min(TRAIL_POINT_COUNT, Math.max(0, POINT_COUNT - cursor - CLOSURE_POINT_COUNT));
+  for (let i = 0; i < trailCount; i++, cursor++) {
+    const k3 = cursor * 3, k4 = cursor * 4;
+    positions[k3] = 244 + (random() - 0.5) * 22;
+    positions[k3 + 1] = 1.1 + random() * 3.2;
+    positions[k3 + 2] = -911 + random() * 1680;
+    normals[k3] = 0; normals[k3 + 1] = 1; normals[k3 + 2] = 0;
+    meta[k4] = random(); meta[k4 + 1] = 1; meta[k4 + 2] = 0; meta[k4 + 3] = random();
+  }
+
+  for (; cursor < POINT_COUNT; cursor++) {
+    const ring = random() < 0.25 ? 1 : 0;
+    const theta = random() * Math.PI * 2;
+    const r = ring ? 0.54 + random() * 0.42 : Math.sqrt(random()) * 0.94;
+    const k3 = cursor * 3, k4 = cursor * 4;
+    positions[k3] = Math.cos(theta) * r;
+    positions[k3 + 1] = Math.pow(random(), 0.78);
+    positions[k3 + 2] = Math.sin(theta) * r;
+    normals[k3] = 0; normals[k3 + 1] = 1; normals[k3 + 2] = 0;
+    meta[k4] = random(); meta[k4 + 1] = 2; meta[k4 + 2] = ring; meta[k4 + 3] = random();
+  }
+
+  shuffleParticleBuffers(positions, normals, meta, POINT_COUNT, random);
+
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('aSeedNodeRing', new THREE.BufferAttribute(seeds, 3));
+  geometry.setAttribute('aNormal', new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute('aPointMeta', new THREE.BufferAttribute(meta, 4));
   const material = new THREE.ShaderMaterial({
     name: 'TwinFlow_LiDAR_Plumes',
     uniforms,
@@ -341,60 +689,135 @@ function buildParticles(uniforms) {
     blending: THREE.AdditiveBlending,
     toneMapped: false,
     vertexShader: `
-      attribute vec3 aSeedNodeRing;
+      attribute vec3 aNormal;
+      attribute vec4 aPointMeta;
       uniform float uTime, uPointScale, uPixelRatio;
-      uniform vec4 uHeatPos[${MAX_HEAT_NODES}], uHeatMeta[${MAX_HEAT_NODES}];
+      uniform vec4 uHeatPos[${MAX_HEAT_NODES}], uHeatExt[${MAX_HEAT_NODES}], uHeatMeta[${MAX_HEAT_NODES}];
       varying vec3 vColor;
       varying float vAlpha, vSeed;
 
+      float boxFalloff(vec2 p, vec2 center, vec2 halfExt, float feather) {
+        vec2 d = max(abs(p - center) - halfExt, vec2(0.0));
+        return 1.0 - smoothstep(0.0, max(0.5, feather), length(d));
+      }
+
       void main() {
         vec3 p = position;
-        float seed = aSeedNodeRing.x, ring = aSeedNodeRing.z;
-        int node = int(aSeedNodeRing.y);
-        float alpha, metres;
-        vec3 color;
-        if (node < ${MAX_HEAT_NODES}) {
-          vec4 hp = uHeatPos[node], hm = uHeatMeta[node];
-          float hot = hm.w < 1.5 ? max(0.52, hm.x) : hm.w < 2.5 ? 0.0 : max(hm.x, hm.z);
-          float intensity = max(hot, hm.w > 1.5 && hm.w < 2.5 ? max(0.47, hm.y) : hm.y);
-          if (hm.w == 0.0 || intensity < 0.015) {
+        float seed = aPointMeta.x;
+        float kind = aPointMeta.y;
+        float edgeFactor = aPointMeta.z;
+        float phase = aPointMeta.w;
+        float alpha = 0.0;
+        float metres = 1.0;
+        vec3 color = vec3(0.0);
+
+        if (kind < 0.5) {
+          vec3 toCam = normalize(cameraPosition - p);
+          if (dot(aNormal, toCam) < -0.18) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             gl_PointSize = 1.0;
             vAlpha = 0.0;
             return;
           }
-          float rise = fract(p.y + uTime * (0.10 + seed * 0.055));
-          float angle = atan(p.z, p.x);
-          float lobe = 0.72 + 0.24 * cos(angle * 5.0 + rise * 7.0 + float(node) * 0.7);
-          float swell = (0.62 + 0.38 * sin(rise * 3.14159)) * lobe;
-          float drift = 0.9 + 0.1 * sin(uTime * 1.8 + seed * 41.0);
-          float plumeHeight = rise * mix(40.0, 52.0, step(0.01, hot));
-          if (ring > 0.5) {
-            float phase = fract(uTime * 0.52 + floor(p.y * 3.0) / 3.0);
-            p = hp.xyz + vec3(p.x * hp.w * (0.71 + phase * 0.66), 0.22 + seed * 0.9,
-              p.z * hp.w * (0.71 + phase * 0.66));
-            if (hm.w < 1.5 && seed > 0.42) p.y = max(0.21, p.y - 34.0);
-            alpha = (1.0 - phase) * intensity * 0.84;
-          } else {
-            vec2 swirl = vec2(cos(angle + rise * 4.0), sin(angle + rise * 4.0)) * sin(uTime * 0.8 + rise * 9.0);
-            p = hp.xyz + vec3((p.x * swell + swirl.x * 0.09) * hp.w, 0.4 + plumeHeight,
-              (p.z * swell + swirl.y * 0.09) * hp.w);
-            alpha = intensity * (0.88 - rise * 0.59) * drift;
+          float bestScore = 0.0;
+          float bestStrength = 0.0;
+          float bestHot = 0.0;
+          float bestHNorm = 0.0;
+          float bestPhase = 0.0;
+          for (int i = 0; i < ${MAX_HEAT_NODES}; i++) {
+            vec4 he = uHeatExt[i];
+            if (he.w < 0.5 || he.w > 1.5) continue;
+            vec4 hp = uHeatPos[i];
+            vec4 hm = uHeatMeta[i];
+            float hot = hm.x;
+            float intensity = max(hot, hm.y);
+            if (intensity < 0.015) continue;
+            float plan = boxFalloff(p.xz, hp.xz, he.xy, he.z);
+            if (plan <= 0.001) continue;
+            float vMask = smoothstep(-1.5, 1.2, p.y - hp.y) * (1.0 - smoothstep(hp.w, hp.w + 6.0, p.y));
+            float strength = plan * vMask * intensity;
+            float score = strength + (hot > 0.01 ? 0.25 : 0.0) + hp.w * 0.0002;
+            if (score > bestScore) {
+              bestScore = score;
+              bestStrength = strength;
+              bestHot = hot;
+              bestHNorm = clamp((p.y - hp.y) / max(75.0, hp.w - hp.y), 0.0, 1.0);
+              bestPhase = hm.w;
+            }
           }
-          color = hot > 0.0
-            ? mix(${palette.amber}, ${palette.coral}, smoothstep(0.18, 0.82, rise) * (1.0 - ring))
-            : mix(${palette.mint}, ${palette.ice}, smoothstep(0.29, 0.97, rise) * 0.72);
-          metres = mix(1.1, 2.4, seed) * (1.0 + rise * 0.82 - 0.58 * ring);
-        } else {
+          if (bestStrength < 0.015) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            gl_PointSize = 1.0;
+            vAlpha = 0.0;
+            return;
+          }
+          float isHot = step(0.01, bestHot);
+          float scanDist = fract(bestHNorm - uTime * (isHot > 0.5 ? 0.22 : 0.14) + bestPhase * 0.13) - 0.5;
+          float scan = exp(-scanDist * scanDist * 32.0);
+          float breathe = 0.12 + 0.42 * scan * (0.4 + 0.6 * edgeFactor);
+          p += aNormal * breathe;
+          vec3 tangent = normalize(cross(aNormal, vec3(0.0, 1.0, 0.0)) + vec3(0.001, 0.0, 0.0));
+          p += tangent * (0.42 * sin(uTime * 1.7 + phase * 31.0 + p.y * 0.18) * (1.0 - abs(aNormal.y)));
+
+          color = isHot > 0.5
+            ? mix(${palette.warmAmber}, ${palette.coral}, smoothstep(0.08, 0.86, bestHNorm))
+            : mix(${palette.emerald}, ${palette.ice}, smoothstep(0.15, 0.95, bestHNorm) * 0.35);
+          metres = mix(0.66, 1.42, seed) * (1.0 + 0.34 * edgeFactor + 0.22 * scan);
+          float twinkle = 0.72 + 0.28 * sin(uTime * 2.2 + seed * 37.0);
+          alpha = clamp(bestStrength, 0.0, 1.0) * (0.38 + 0.30 * edgeFactor + 0.24 * scan) * twinkle;
+        } else if (kind < 1.5) {
           float direction = seed > 0.45 ? 1.0 : -1.0;
           p.z = -911.0 + mod(p.z + 911.0 + uTime * direction * (20.0 + seed * 15.0), 1680.0);
           float bands = 0.5 + 0.5 * sin(p.z * 0.057 - direction * uTime * 3.8);
           color = mix(${palette.amber}, ${palette.ice}, step(0.52, seed));
           alpha = 0.29 + 0.94 * pow(bands, 6.0);
           metres = 0.8 + seed * 0.9;
+        } else {
+          vec4 chosenHp = vec4(0.0);
+          vec4 chosenHe = vec4(0.0);
+          vec4 chosenHm = vec4(0.0);
+          float count = 0.0;
+          for (int i = 0; i < ${MAX_HEAT_NODES}; i++) {
+            vec4 he = uHeatExt[i];
+            vec4 hm = uHeatMeta[i];
+            if (he.w < 1.5 || hm.z < 0.015) continue;
+            count += 1.0;
+            float roll = fract(phase * 13.73 + float(i) * 0.371);
+            if (roll * count < 1.0 || count < 1.5) {
+              chosenHp = uHeatPos[i];
+              chosenHe = he;
+              chosenHm = hm;
+            }
+          }
+          if (count < 0.5) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            gl_PointSize = 1.0;
+            vAlpha = 0.0;
+            return;
+          }
+          float ring = edgeFactor;
+          float rise = fract(p.y + uTime * (0.18 + seed * 0.08));
+          if (ring > 0.5) {
+            float rp = fract(uTime * 0.58 + floor(p.y * 3.0) / 3.0);
+            p = chosenHp.xyz + vec3(p.x * chosenHe.x * (0.68 + rp * 0.62), 0.35 + seed * 1.1, p.z * chosenHe.x * (0.68 + rp * 0.62));
+            alpha = (1.0 - rp) * chosenHm.z * 0.58;
+          } else {
+            p = chosenHp.xyz + vec3(p.x * chosenHe.x * 0.85, 0.5 + rise * chosenHe.y, p.z * chosenHe.x * 0.85);
+            alpha = chosenHm.z * (0.62 - rise * 0.40);
+          }
+          color = mix(${palette.coral}, ${palette.warmAmber}, 0.18 * (1.0 - rise));
+          metres = mix(0.72, 1.32, seed);
         }
+
         vec4 view = modelViewMatrix * vec4(p, 1.0);
-        gl_PointSize = clamp(metres * uPointScale / max(1.0, -view.z), 1.35, 11.0 * uPixelRatio);
+        if (kind < 0.5) {
+          alpha *= mix(0.88, 0.46, smoothstep(350.0, 1600.0, -view.z));
+          gl_PointSize = clamp(metres * uPointScale / max(1.0, -view.z), 1.35, 4.8 * uPixelRatio);
+        } else if (kind < 1.5) {
+          gl_PointSize = clamp(metres * uPointScale / max(1.0, -view.z), 1.35, 8.5 * uPixelRatio);
+        } else {
+          gl_PointSize = clamp(metres * uPointScale / max(1.0, -view.z), 1.35, 5.6 * uPixelRatio);
+        }
         gl_Position = projectionMatrix * view;
         vColor = color;
         vAlpha = alpha;
@@ -407,10 +830,11 @@ function buildParticles(uniforms) {
       void main() {
         vec2 p = gl_PointCoord * 2.0 - 1.0;
         float radius = dot(p, p);
-        float core = exp(-radius * 7.2);
-        float halo = exp(-radius * 2.5) * (1.0 - smoothstep(0.48, 1.0, radius));
-        vec3 color = vColor * (2.1 + vSeed * 1.65) + vec3(0.72, 0.93, 1.0) * core * 0.43;
-        gl_FragColor = vec4(color, (core * 0.65 + halo * 0.35) * vAlpha);
+        if (radius > 1.0) discard;
+        float core = exp(-radius * 6.8);
+        float halo = exp(-radius * 2.4) * (1.0 - smoothstep(0.45, 1.0, radius));
+        vec3 color = vColor * (1.02 + 0.32 * vSeed) + mix(vColor, vec3(1.0), 0.20) * core * 0.14;
+        gl_FragColor = vec4(color, (core * 0.68 + halo * 0.32) * vAlpha);
       }
     `,
   });
@@ -436,6 +860,7 @@ export function createPointCloudController(scene, getWorldVisualRoots) {
     uPointScale: { value: 900 },
     uDotSpacing: { value: 1 },
     uHeatPos: { value: Array.from({ length: MAX_HEAT_NODES }, () => new THREE.Vector4(0, 0, 0, 1)) },
+    uHeatExt: { value: Array.from({ length: MAX_HEAT_NODES }, () => new THREE.Vector4(0, 0, 1, 0)) },
     uHeatMeta: { value: Array.from({ length: MAX_HEAT_NODES }, () => new THREE.Vector4()) },
     uFringeRoadGlow: { value: scene.userData.fringeRoadGlow ?? null },
     uHasRoadGlow: { value: Number(Boolean(scene.userData.fringeRoadGlow)) },
@@ -454,7 +879,7 @@ export function createPointCloudController(scene, getWorldVisualRoots) {
     uniforms.uFringeRadius.value = scene.userData.fringeRadius ?? 2350;
     scene.updateMatrixWorld(true);
     city = buildCityProxy(getWorldVisualRoots(), surface);
-    points = buildParticles(uniforms);
+    points = buildParticles(uniforms, city);
     points.geometry.setDrawRange(0, Math.round(POINT_COUNT * particleScale));
     cloudScene.add(city, points);
   }
@@ -489,14 +914,35 @@ export function createPointCloudController(scene, getWorldVisualRoots) {
     updateHeatNodes(nodes = []) {
       for (let i = 0; i < MAX_HEAT_NODES; i++) {
         const node = nodes[i];
+        const pos = uniforms.uHeatPos.value[i];
+        const ext = uniforms.uHeatExt.value[i];
         const meta = uniforms.uHeatMeta.value[i];
         if (!Number.isFinite(node?.x) || !Number.isFinite(node?.z)) {
+          ext.set(0, 0, 1, 0);
           meta.set(0, 0, 0, 0);
           continue;
         }
-        uniforms.uHeatPos.value[i].set(node.x, node.y ?? groundYAt(node.x, node.z), node.z, Math.max(1, node.radius ?? 60));
-        const theme = node.theme === 'amber' ? 1 : node.theme === 'mint' ? 2 : 3;
-        meta.set(node.pressure ?? 0, node.surplus ?? 0, node.closure ?? 0, theme);
+        const phase = node.phase ?? i * 1.17;
+        if (node.kind === 'building' || (Number.isFinite(node.halfX) && Number.isFinite(node.halfZ))) {
+          const baseY = node.baseY ?? 0;
+          const topY = node.topY ?? 30;
+          pos.set(node.x, baseY, node.z, topY);
+          ext.set(Math.max(1, node.halfX), Math.max(1, node.halfZ), Math.max(0.5, node.feather ?? 3.0), 1.0);
+          meta.set(node.pressure ?? 0, node.surplus ?? 0, node.closure ?? 0, phase);
+        } else if (node.kind === 'closure' || (node.closure ?? 0) > 0) {
+          const baseY = node.baseY ?? node.y ?? groundYAt(node.x, node.z);
+          const radius = Math.max(1, node.radius ?? 28);
+          const height = Math.max(4, node.height ?? 16);
+          pos.set(node.x, baseY, node.z, radius);
+          ext.set(radius, height, Math.max(0.5, node.feather ?? 4.0), 2.0);
+          meta.set(0, 0, node.closure ?? 1, phase);
+        } else {
+          const radius = Math.max(1, node.radius ?? 45);
+          const baseY = node.y ?? groundYAt(node.x, node.z);
+          pos.set(node.x, baseY, node.z, baseY + 45);
+          ext.set(radius * 0.7, radius * 0.7, Math.max(2, radius * 0.35), 1.0);
+          meta.set(node.pressure ?? 0, node.surplus ?? 0, node.closure ?? 0, phase);
+        }
       }
     },
 

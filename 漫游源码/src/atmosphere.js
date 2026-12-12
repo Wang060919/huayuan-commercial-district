@@ -4,8 +4,9 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { createHDRBloom } from './emission.js';
-import { addFarCity } from './far-city.js';
-import { addCityFringe } from './city-fringe.js';
+import { loadContextData, getContextDataSync } from './context-loader.js';
+import { createFarCityStepper } from './far-city.js';
+import { createCityFringeStepper } from './city-fringe.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { OutputShader } from 'three/addons/shaders/OutputShader.js';
 import { times, skies } from './environment.js';
@@ -79,24 +80,56 @@ export function setupAtmosphere(renderer, scene) {
     uniforms.westSun.value.set(-1050,horizon*Math.tan(altitude),-368).normalize();
   }
   bakeScene.add(sky.clone());
-  let generator = new THREE.PMREMGenerator(renderer);
+  let generator = null;
+  let contextLost = Boolean(renderer.getContext?.()?.isContextLost?.());
+  let contextEpoch = 0;
+  let generatorEpoch = -1;
+  const canvasEl = renderer.domElement;
+  if (canvasEl && typeof canvasEl.addEventListener === 'function') {
+    canvasEl.addEventListener('webglcontextlost', () => {
+      contextLost = true;
+      contextEpoch++;
+      generator = null;
+    });
+    canvasEl.addEventListener('webglcontextrestored', () => {
+      contextLost = false;
+      contextEpoch++;
+      generator = null;
+    });
+  }
   const maps = Array(times.length).fill(null);
-  let skyPosition = 2, probesBaked = false, contextInitialized = false;
+  let skyPosition = 2, probesBaked = false;
+  let contextLoadPromise = null, contextInitPromise = null;
+  let farStepper = null, farDone = false, farBound = 0;
+  let fringeStepper = null, fringeDone = false, fringeBound = 0;
+  let contextDone = false;
   function getPMREMGenerator() {
-    return (generator ??= new THREE.PMREMGenerator(renderer));
+    if (contextLost || renderer.getContext?.()?.isContextLost?.()) return null;
+    if (!generator || generatorEpoch !== contextEpoch) {
+      generator = new THREE.PMREMGenerator(renderer);
+      generatorEpoch = contextEpoch;
+    }
+    return generator;
   }
   function maybeDisposeGenerator() {
-    if (generator && probesBaked && maps.every(Boolean)) {
+    if (!generator) return;
+    if (generatorEpoch !== contextEpoch || contextLost || renderer.getContext?.()?.isContextLost?.()) {
+      generator = null;
+      return;
+    }
+    if (probesBaked && maps.every(Boolean)) {
       generator.dispose();
       generator = null;
     }
   }
   function ensureMap(index) {
     if (maps[index]) return;
+    const baker = getPMREMGenerator();
+    if (!baker) return;
     const time = times[index];
     setSky(time, time, 0);
     try {
-      maps[index] = getPMREMGenerator().fromScene(bakeScene, .026, .1, 12000, { size: 256 }).texture;
+      maps[index] = baker.fromScene(bakeScene, .026, .1, 12000, { size: 256 }).texture;
     } finally {
       const i = Math.floor(skyPosition);
       setSky(times[i], times[Math.min(i + 1, times.length - 1)], skyPosition - i);
@@ -131,37 +164,105 @@ export function setupAtmosphere(renderer, scene) {
     #endif
   `+THREE.ShaderChunk.envmap_physical_pars_fragment.replaceAll('textureLod( envMap,','districtIBL(');
   scene.fog = new THREE.FogExp2(0x364665, 0.00034);
+  const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  function bindContextRoots(roots) {
+    if (!roots.length) return;
+    for (const root of roots) {
+      root.traverse((object) => {
+        if (!object.isMesh) return;
+        for (const material of [object.material].flat()) {
+          if (!material) continue;
+          for (const map of [material.map, material.roughnessMap, material.normalMap, material.bumpMap, material.emissiveMap, material.aoMap, material.lightMap]) {
+            if (map?.isTexture && !map.isRenderTargetTexture) map.anisotropy = maxAnisotropy;
+          }
+          api.bind(material);
+        }
+      });
+    }
+  }
   const api = {
     night, direction: uniforms.westSun.value,
     getPMREMGenerator,
-    initContext() {
-      if (contextInitialized) return [];
-      contextInitialized = true;
-      const startIndex = scene.children.length;
-      addFarCity(THREE, scene);
-      addCityFringe(THREE, scene);
-      const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-      const added = scene.children.slice(startIndex);
-      for (const root of added) {
-        root.traverse((object) => {
-          if (!object.isMesh) return;
-          for (const material of [object.material].flat()) {
-            if (!material) continue;
-            for (const map of [material.map, material.roughnessMap, material.normalMap, material.bumpMap, material.emissiveMap, material.aoMap, material.lightMap]) {
-              if (map?.isTexture && !map.isRenderTargetTexture) map.anisotropy = maxAnisotropy;
-            }
-            api.bind(material);
-          }
-        });
-      }
-      return added;
+    preloadContext() {
+      return (contextLoadPromise ??= loadContextData());
     },
-    setEntrance(probes) {
-      entrance = probes?.entrance ?? probes;
-      guomao = probes?.guomao ?? null;
-      probesBaked = true;
+    stepContext(budget = 1500) {
+      if (contextDone) return { done: true, waiting: false, added: [] };
+      const data = getContextDataSync();
+      if (!data) {
+        api.preloadContext();
+        return { done: false, waiting: true, added: [] };
+      }
+      const added = [];
+      if (!farDone) {
+        farStepper ??= createFarCityStepper(THREE, scene, data);
+        farDone = farStepper.step(budget);
+        if (farStepper.added.length > farBound) {
+          const slice = farStepper.added.slice(farBound);
+          farBound = farStepper.added.length;
+          bindContextRoots(slice);
+          added.push(...slice);
+        }
+        if (!farDone || budget < Infinity) {
+          return { done: false, waiting: false, added };
+        }
+      }
+      if (!fringeDone) {
+        fringeStepper ??= createCityFringeStepper(THREE, scene, data);
+        fringeDone = fringeStepper.step(budget);
+        if (fringeStepper.added.length > fringeBound) {
+          const slice = fringeStepper.added.slice(fringeBound);
+          fringeBound = fringeStepper.added.length;
+          bindContextRoots(slice);
+          added.push(...slice);
+        }
+      }
+      if (farDone && fringeDone) {
+        contextDone = true;
+      }
+      return { done: contextDone, waiting: false, added };
+    },
+    initContextAsync() {
+      if (contextDone) return Promise.resolve([]);
+      if (contextInitPromise) return contextInitPromise;
+      contextInitPromise = (async () => {
+        await api.preloadContext();
+        const allAdded = [];
+        while (!contextDone) {
+          const res = api.stepContext(Infinity);
+          if (res.added.length) allAdded.push(...res.added);
+          if (res.done) break;
+        }
+        return allAdded;
+      })();
+      return contextInitPromise;
+    },
+    initContext(onAsyncAdded) {
+      if (contextDone) return [];
+      const data = getContextDataSync();
+      if (data) {
+        const allAdded = [];
+        while (!contextDone) {
+          const res = api.stepContext(Infinity);
+          if (res.added.length) allAdded.push(...res.added);
+          if (res.done) break;
+        }
+        return allAdded;
+      }
+      api.initContextAsync().then((added) => onAsyncAdded?.(added));
+      return [];
+    },
+    setEntrance(probes, { done = true } = {}) {
+      if (probes && ('entrance' in probes || 'guomao' in probes)) {
+        if ('entrance' in probes) entrance = probes.entrance ?? null;
+        if ('guomao' in probes) guomao = probes.guomao ?? null;
+      } else {
+        entrance = probes ?? null;
+        guomao = null;
+      }
+      if (done) probesBaked = true;
       syncProbeUniforms();
-      maybeDisposeGenerator();
+      if (done) maybeDisposeGenerator();
     },
     bind(material) {
       if (!material || material.userData.districtBound) return;
@@ -268,6 +369,38 @@ class HalfGTAO extends GTAOPass {
     ])
       m.uniforms.tDepth.value = read.depthTexture;
     super.render(renderer, write, read);
+  }
+}
+class LazyHalfGTAO extends Pass {
+  constructor(createPass) {
+    super();
+    this.enabled = false;
+    this.needsSwap = false;
+    this.blendIntensity = 0.29;
+    this._width = 512;
+    this._height = 512;
+    this._create = createPass;
+    this._inner = null;
+  }
+  setSize(w, h) {
+    this._width = w;
+    this._height = h;
+    this._inner?.setSize(w, h);
+  }
+  render(renderer, writeBuffer, readBuffer, deltaTime, maskActive) {
+    if (!this.enabled) return;
+    if (!this._inner) {
+      this._inner = this._create();
+      this._inner.setSize(this._width, this._height);
+      this.needsSwap = this._inner.needsSwap;
+    }
+    this._inner.blendIntensity = this.blendIntensity;
+    this._inner.renderToScreen = this.renderToScreen;
+    this._inner.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+  }
+  dispose() {
+    this._inner?.dispose();
+    this._inner = null;
   }
 }
 class FinalOutputPass extends OutputPass {
@@ -424,7 +557,7 @@ export function buildPipeline(renderer, scene, camera) {
   const scanPass = new ScanCompositePass(renderPass);
   composer.addPass(renderPass);
   composer.addPass(scanPass);
-  const ao = new HalfGTAO(
+  const ao = new LazyHalfGTAO(() => new HalfGTAO(
     scene,
     camera,
     512,
@@ -439,7 +572,7 @@ export function buildPipeline(renderer, scene, camera) {
       rings: 2,
       samples: 8,
     },
-  );
+  ));
   ao.blendIntensity = 0.29;
   scanPass.ao = ao;
   composer.addPass(ao);

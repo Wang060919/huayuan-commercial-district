@@ -31,71 +31,177 @@ const SOUTH_BAY_STRIP_BOX = {
   maxZ: -464.8,
 };
 
-function stripTrianglesInWorldBox(mesh, box) {
-  const src = mesh.geometry;
-  const pos = src?.getAttribute?.('position');
-  if (!pos) return 0;
+const S04_BAY1_BOX = {
+  minX: 203.5,
+  maxX: 205.0,
+  minY: 0.2,
+  maxY: 3.7,
+  minZ: -470.3,
+  maxZ: -465.0,
+};
 
-  const m = mesh.matrixWorld.elements;
-  const m0 = m[0], m1 = m[1], m2 = m[2];
-  const m4 = m[4], m5 = m[5], m6 = m[6];
-  const m8 = m[8], m9 = m[9], m10 = m[10];
-  const m12 = m[12], m13 = m[13], m14 = m[14];
+const S04_BAY2_BOX = {
+  minX: 204.5,
+  maxX: 205.8,
+  minY: 0.2,
+  maxY: 3.7,
+  minZ: -475.5,
+  maxZ: -470.2,
+};
 
-  const inStripBox = (i0, i1, i2) => {
-    const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
-    const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
-    const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
-    const wx0 = m0 * x0 + m4 * y0 + m8 * z0 + m12;
-    const wy0 = m1 * x0 + m5 * y0 + m9 * z0 + m13;
-    const wz0 = m2 * x0 + m6 * y0 + m10 * z0 + m14;
-    const wx1 = m0 * x1 + m4 * y1 + m8 * z1 + m12;
-    const wy1 = m1 * x1 + m5 * y1 + m9 * z1 + m13;
-    const wz1 = m2 * x1 + m6 * y1 + m10 * z1 + m14;
-    const wx2 = m0 * x2 + m4 * y2 + m8 * z2 + m12;
-    const wy2 = m1 * x2 + m5 * y2 + m9 * z2 + m13;
-    const wz2 = m2 * x2 + m6 * y2 + m10 * z2 + m14;
-    const cx = (wx0 + wx1 + wx2) / 3;
-    const cy = (wy0 + wy1 + wy2) / 3;
-    const cz = (wz0 + wz1 + wz2) / 3;
-    return (
-      cx >= box.minX && cx <= box.maxX &&
-      cy >= box.minY && cy <= box.maxY &&
-      cz >= box.minZ && cz <= box.maxZ
-    );
+const S01_POSTER_BOX = {
+  minX: 177.0,
+  maxX: 183.2,
+  minY: 0.8,
+  maxY: 6.2,
+  minZ: -730.0,
+  maxZ: -727.8,
+};
+
+const ZHENGHONG_MANNEQUIN_BOX = {
+  minX: 165.0,
+  maxX: 184.5,
+  minY: 0.8,
+  maxY: 3.3,
+  minZ: -737.0,
+  maxZ: -727.5,
+};
+
+const ATLAS_COLS = 5;
+const ATLAS_ROWS = 2;
+const ATLAS_PAD_U = 0.004;
+const ATLAS_PAD_V = 0.004;
+
+const INTERIOR_TILES = {
+  S04_BAY1: [0, 0],
+  S04_BAY2: [1, 0],
+  S05: [2, 0],
+  S06: [3, 0],
+  S01: [4, 0],
+  S07: [0, 1],
+  S08: [1, 1],
+  S09: [2, 1],
+  S10: [3, 1],
+  S02: [4, 1],
+};
+
+function tileUvBounds(tile) {
+  const [col, row] = tile;
+  return {
+    u0: col / ATLAS_COLS + ATLAS_PAD_U,
+    u1: (col + 1) / ATLAS_COLS - ATLAS_PAD_U,
+    v0: row / ATLAS_ROWS + ATLAS_PAD_V,
+    v1: (row + 1) / ATLAS_ROWS - ATLAS_PAD_V,
   };
+}
 
-  const index = src.getIndex();
-  const triVertexCount = index ? index.count : pos.count;
-  const groups = src.groups?.length ? src.groups : [{ start: 0, count: triVertexCount, materialIndex: 0 }];
-  const keepRuns = [];
-  let stripped = 0;
+let sharedAtlasState = null;
+let storefrontTexLoadPromise = null;
 
-  for (const group of groups) {
-    const end = Math.min(triVertexCount, group.start + group.count);
-    const newStart = keepRuns.reduce((sum, run) => sum + run.indices.length, 0);
-    const kept = [];
-    for (let t = group.start; t + 2 < end; t += 3) {
-      const i0 = index ? index.getX(t) : t;
-      const i1 = index ? index.getX(t + 1) : t + 1;
-      const i2 = index ? index.getX(t + 2) : t + 2;
-      if (inStripBox(i0, i1, i2)) {
-        stripped++;
-      } else {
-        kept.push(i0, i1, i2);
-      }
+export async function ensureStorefrontTextureLoaded() {
+  if (!sharedAtlasState || sharedAtlasState.loaded) return;
+  if (storefrontTexLoadPromise) return storefrontTexLoadPromise;
+  storefrontTexLoadPromise = (async () => {
+    if (typeof document === 'undefined') {
+      sharedAtlasState.loaded = true;
+      return;
     }
-    keepRuns.push({ start: newStart, count: kept.length, materialIndex: group.materialIndex, indices: kept });
+    if (document.readyState === 'loading') {
+      await (globalThis.window?.__twinPreload?.domReady ?? new Promise((resolve) => {
+        document.addEventListener('DOMContentLoaded', resolve, { once: true });
+      }));
+    }
+    if (!sharedAtlasState || sharedAtlasState.loaded) return;
+    sharedAtlasState.loaded = true;
+    const el = document.getElementById('storefrontTex');
+    const b64 = el?.textContent?.trim();
+    if (el) {
+      el.textContent = '';
+      el.remove();
+    }
+    if (!b64) return;
+    const u8 = typeof Uint8Array.fromBase64 === 'function'
+      ? Uint8Array.fromBase64(b64)
+      : Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([u8], { type: 'image/webp' }));
+    const { THREE: T, tex, readyCallbacks } = sharedAtlasState;
+    await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        tex.image = img;
+        tex.colorSpace = T.SRGBColorSpace;
+        tex.flipY = false;
+        tex.anisotropy = 4;
+        tex.minFilter = T.LinearMipmapLinearFilter;
+        tex.magFilter = T.LinearFilter;
+        tex.generateMipmaps = true;
+        tex.needsUpdate = true;
+        URL.revokeObjectURL(url);
+        for (const cb of readyCallbacks) cb();
+        resolve();
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve();
+      };
+      img.src = url;
+    });
+  })();
+  return storefrontTexLoadPromise;
+}
+
+function getSharedInteriorMaterial(THREE, onTextureReady = null, { deferTexture = false } = {}) {
+  if (!sharedAtlasState) {
+    let tex;
+    const readyCallbacks = new Set();
+    if (typeof document === 'undefined') {
+      tex = new THREE.DataTexture(new Uint8Array([42, 34, 28, 255]), 1, 1);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.flipY = false;
+      tex.needsUpdate = true;
+    } else {
+      const placeholderCanvas = document.createElement('canvas');
+      placeholderCanvas.width = 1;
+      placeholderCanvas.height = 1;
+      const pctx = placeholderCanvas.getContext('2d');
+      if (pctx) {
+        pctx.fillStyle = '#30241a';
+        pctx.fillRect(0, 0, 1, 1);
+      }
+      tex = new THREE.Texture(placeholderCanvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.flipY = false;
+      tex.anisotropy = 4;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = true;
+      tex.needsUpdate = true;
+    }
+    const material = new THREE.MeshStandardMaterial({
+      name: 'ops-storefront-interior-atlas',
+      map: tex,
+      emissiveMap: tex,
+      color: 0xffffff,
+      emissive: 0xffe4c2,
+      emissiveIntensity: 0.68,
+      roughness: 0.28,
+      metalness: 0.12,
+    });
+    material.userData.sharedAtlas = true;
+    sharedAtlasState = { THREE, material, tex, readyCallbacks, loaded: typeof document === 'undefined' };
   }
-
-  if (!stripped) return 0;
-
-  const allKept = keepRuns.flatMap((run) => run.indices);
-  if (allKept.length === 0) {
-    mesh.visible = false;
-    return stripped;
+  if (typeof onTextureReady === 'function') {
+    sharedAtlasState.readyCallbacks.add(onTextureReady);
   }
+  if (!deferTexture) {
+    void ensureStorefrontTextureLoaded();
+  }
+  return sharedAtlasState.material;
+}
 
+function buildTrimmedMeshGeometry(src, keepRuns, allKept) {
+  const pos = src.getAttribute('position');
+  const index = src.getIndex();
   const geometry = src.clone();
   if (index) {
     const TypedArray = pos.count > 65535 ? Uint32Array : Uint16Array;
@@ -122,7 +228,6 @@ function stripTrianglesInWorldBox(mesh, box) {
       geometry.setAttribute(attrName, new THREE.BufferAttribute(nextArray, itemSize, isInterleaved ? false : attr.normalized));
     }
   }
-
   if (src.groups?.length) {
     geometry.clearGroups();
     for (const run of keepRuns) {
@@ -131,21 +236,176 @@ function stripTrianglesInWorldBox(mesh, box) {
   }
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
-  mesh.geometry = geometry;
-  return stripped;
+  return geometry;
 }
 
-export function prepareStorefrontGlb(assetScene) {
+function splitTrianglesInWorldBox(mesh, box) {
+  const src = mesh.geometry;
+  const pos = src?.getAttribute?.('position');
+  if (!pos) return { stripped: 0, extractedVertIndices: [] };
+
+  const m = mesh.matrixWorld.elements;
+  const m0 = m[0], m1 = m[1], m2 = m[2];
+  const m4 = m[4], m5 = m[5], m6 = m[6];
+  const m8 = m[8], m9 = m[9], m10 = m[10];
+  const m12 = m[12], m13 = m[13], m14 = m[14];
+
+  const inBox = (i0, i1, i2) => {
+    const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+    const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+    const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+    const wx0 = m0 * x0 + m4 * y0 + m8 * z0 + m12;
+    const wy0 = m1 * x0 + m5 * y0 + m9 * z0 + m13;
+    const wz0 = m2 * x0 + m6 * y0 + m10 * z0 + m14;
+    const wx1 = m0 * x1 + m4 * y1 + m8 * z1 + m12;
+    const wy1 = m1 * x1 + m5 * y1 + m9 * z1 + m13;
+    const wz1 = m2 * x1 + m6 * y1 + m10 * z1 + m14;
+    const wx2 = m0 * x2 + m4 * y2 + m8 * z2 + m12;
+    const wy2 = m1 * x2 + m5 * y2 + m9 * z2 + m13;
+    const wz2 = m2 * x2 + m6 * y2 + m10 * z2 + m14;
+    const cx = (wx0 + wx1 + wx2) / 3;
+    const cy = (wy0 + wy1 + wy2) / 3;
+    const cz = (wz0 + wz1 + wz2) / 3;
+    return (
+      cx >= box.minX && cx <= box.maxX &&
+      cy >= box.minY && cy <= box.maxY &&
+      cz >= box.minZ && cz <= box.maxZ
+    );
+  };
+
+  const index = src.getIndex();
+  const triVertexCount = index ? index.count : pos.count;
+  const groups = src.groups?.length ? src.groups : [{ start: 0, count: triVertexCount, materialIndex: 0 }];
+  const keepRuns = [];
+  const extractedVertIndices = [];
+  let stripped = 0;
+
+  for (const group of groups) {
+    const end = Math.min(triVertexCount, group.start + group.count);
+    const newStart = keepRuns.reduce((sum, run) => sum + run.indices.length, 0);
+    const kept = [];
+    for (let t = group.start; t + 2 < end; t += 3) {
+      const i0 = index ? index.getX(t) : t;
+      const i1 = index ? index.getX(t + 1) : t + 1;
+      const i2 = index ? index.getX(t + 2) : t + 2;
+      if (inBox(i0, i1, i2)) {
+        stripped++;
+        extractedVertIndices.push(i0, i1, i2);
+      } else {
+        kept.push(i0, i1, i2);
+      }
+    }
+    keepRuns.push({ start: newStart, count: kept.length, materialIndex: group.materialIndex, indices: kept });
+  }
+
+  if (!stripped) return { stripped: 0, extractedVertIndices: [] };
+
+  const allKept = keepRuns.flatMap((run) => run.indices);
+  if (allKept.length === 0) {
+    mesh.visible = false;
+  } else {
+    mesh.geometry = buildTrimmedMeshGeometry(src, keepRuns, allKept);
+  }
+  return { stripped, extractedVertIndices };
+}
+
+function stripTrianglesInWorldBox(mesh, box) {
+  return splitTrianglesInWorldBox(mesh, box).stripped;
+}
+
+function extractTrianglesInWorldBox(mesh, box, tile, srcUvRange) {
+  const src = mesh.geometry;
+  const srcPos = src?.getAttribute?.('position');
+  const srcNorm = src?.getAttribute?.('normal');
+  const srcUv = src?.getAttribute?.('uv');
+  if (!srcPos) return null;
+
+  const { stripped, extractedVertIndices } = splitTrianglesInWorldBox(mesh, box);
+  if (!stripped) return null;
+
+  const vertCount = extractedVertIndices.length;
+  const positions = new Float32Array(vertCount * 3);
+  const normals = srcNorm ? new Float32Array(vertCount * 3) : null;
+  const uvs = new Float32Array(vertCount * 2);
+
+  const [su0, su1, sv0, sv1] = srcUvRange;
+  const { u0, u1, v0, v1 } = tileUvBounds(tile);
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  for (let i = 0; i < vertCount; i++) {
+    const vi = extractedVertIndices[i];
+    positions[i * 3] = srcPos.getX(vi);
+    positions[i * 3 + 1] = srcPos.getY(vi);
+    positions[i * 3 + 2] = srcPos.getZ(vi);
+    if (normals) {
+      normals[i * 3] = srcNorm.getX(vi);
+      normals[i * 3 + 1] = srcNorm.getY(vi);
+      normals[i * 3 + 2] = srcNorm.getZ(vi);
+    }
+    const rawU = srcUv ? srcUv.getX(vi) : 0;
+    const rawV = srcUv ? srcUv.getY(vi) : 0;
+    const tu = su1 !== su0 ? clamp01((rawU - su0) / (su1 - su0)) : 0.5;
+    const tv = sv1 !== sv0 ? clamp01((rawV - sv0) / (sv1 - sv0)) : 0.5;
+    uvs[i * 2] = u0 + tu * (u1 - u0);
+    uvs[i * 2 + 1] = v0 + tv * (v1 - v0);
+  }
+
+  const extractedGeo = new THREE.BufferGeometry();
+  extractedGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  if (normals) {
+    extractedGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  } else {
+    extractedGeo.computeVertexNormals();
+  }
+  extractedGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  extractedGeo.computeBoundingBox();
+  extractedGeo.computeBoundingSphere();
+  return { stripped, geometry: extractedGeo };
+}
+
+function makeInteriorTilePlaneGeometry(width, height, tile) {
+  const geo = new THREE.PlaneGeometry(width, height);
+  const uv = geo.getAttribute('uv');
+  const { u0, u1, v0, v1 } = tileUvBounds(tile);
+  for (let i = 0; i < uv.count; i++) {
+    const origU = uv.getX(i);
+    const origV = uv.getY(i);
+    // PlaneGeometry has v=1 at top and v=0 at bottom; atlas uses flipY=false (v0=top, v1=bottom).
+    uv.setXY(i, u0 + origU * (u1 - u0), v1 - origV * (v1 - v0));
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+export function prepareStorefrontGlb(assetScene, { deferTexture = false, onTextureReady } = {}) {
   const root = assetScene?.scene || assetScene;
-  if (!root?.traverse) return { hiddenNodes: 0, strippedTriangles: 0 };
-  root.updateMatrixWorld(true);
+  if (!root?.traverse) {
+    return { hiddenNodes: 0, strippedTriangles: 0, replacedInteriorTriangles: 0, strippedMannequinTriangles: 0 };
+  }
 
   let hiddenNodes = 0;
   let strippedTriangles = 0;
+  let replacedInteriorTriangles = 0;
+  let strippedMannequinTriangles = 0;
+  const pendingAdditions = [];
+  let interiorMat = null;
+  const ensureInteriorMat = () => (interiorMat ??= getSharedInteriorMaterial(THREE, onTextureReady, { deferTexture }));
+
+  const queueExtractedMesh = (srcObj, res, name) => {
+    if (!res) return;
+    replacedInteriorTriangles += res.stripped;
+    const replacement = micro(new THREE.Mesh(res.geometry, ensureInteriorMat()));
+    replacement.name = name;
+    replacement.position.copy(srcObj.position);
+    replacement.quaternion.copy(srcObj.quaternion);
+    replacement.scale.copy(srcObj.scale);
+    pendingAdditions.push({ parent: srcObj.parent || root, mesh: replacement });
+  };
 
   root.traverse((object) => {
     const name = object.name || '';
     const parentName = object.parent?.name || '';
+    const matName = object.material?.name || '';
     if (name.includes('甜品') && name.includes('独立店招')) {
       object.visible = false;
       object.traverse((child) => { child.visible = false; });
@@ -153,13 +413,59 @@ export function prepareStorefrontGlb(assetScene) {
       return;
     }
     if (!object.isMesh) return;
-    const label = `${name} ${parentName}`;
+    const label = `${name} ${parentName} ${matName}`;
     if (label.includes('北段') && label.includes('分类店招')) {
       strippedTriangles += stripTrianglesInWorldBox(object, SOUTH_BAY_STRIP_BOX);
     }
+    if (label.includes('北段') && label.includes('橱窗内部陈列图集')) {
+      queueExtractedMesh(
+        object,
+        extractTrianglesInWorldBox(object, S04_BAY1_BOX, INTERIOR_TILES.S04_BAY1, [0.502, 0.748, 0.004, 0.996]),
+        'ops-storefront-interior-S04-bay1'
+      );
+      queueExtractedMesh(
+        object,
+        extractTrianglesInWorldBox(object, S04_BAY2_BOX, INTERIOR_TILES.S04_BAY2, [0.502, 0.748, 0.004, 0.996]),
+        'ops-storefront-interior-S04-bay2'
+      );
+    }
+    if (label.includes('北侧陈列橱窗') && label.includes('橱窗画稿0')) {
+      queueExtractedMesh(
+        object,
+        extractTrianglesInWorldBox(object, S01_POSTER_BOX, INTERIOR_TILES.S01, [0, 1, 0, 1]),
+        'ops-storefront-interior-S01'
+      );
+    }
+    if (label.includes('北侧陈列橱窗') && /陈列人台|暖白布料|深蓝细纹布料|赤陶色布料/.test(label)) {
+      strippedMannequinTriangles += stripTrianglesInWorldBox(object, ZHENGHONG_MANNEQUIN_BOX);
+    }
   });
 
-  return { hiddenNodes, strippedTriangles };
+  // Add S02 recessed showcase backdrop inside 正弘首层轻食
+  const s02Pose = STOREFRONT_POSE_MAP.S02;
+  if (s02Pose) {
+    const [fx, fz] = s02Pose.facade;
+    const depthOffset = -3.35;
+    const s02Plane = micro(new THREE.Mesh(
+      makeInteriorTilePlaneGeometry(4.6, 4.2, INTERIOR_TILES.S02),
+      ensureInteriorMat()
+    ));
+    s02Plane.name = 'ops-storefront-interior-S02';
+    s02Plane.position.set(
+      fx + Math.sin(s02Pose.yaw) * depthOffset,
+      3.1,
+      fz + Math.cos(s02Pose.yaw) * depthOffset
+    );
+    s02Plane.rotation.y = s02Pose.yaw;
+    pendingAdditions.push({ parent: root, mesh: s02Plane });
+  }
+
+  for (const { parent, mesh } of pendingAdditions) {
+    parent.add(mesh);
+    mesh.updateMatrixWorld(true);
+  }
+
+  return { hiddenNodes, strippedTriangles, replacedInteriorTriangles, strippedMannequinTriangles };
 }
 
 function resolveStorePose(pose, sampleGroundY = null) {
@@ -552,12 +858,16 @@ function addB1Totem(THREE, group, pose, frame, chevronTexture) {
   return { sign, trim, portal: { marker, chevron } };
 }
 
-function addStreetfrontShop(THREE, group, pose, frame, glazing, pavement) {
+function addStreetfrontShop(THREE, group, pose, frame, interiorMaterial, pavement) {
   const width = pose.width ?? 5.8;
   // Tier 3: thin 0.36m box embedded -0.14m into wall (z in [-0.14, 0.22]) and skirt to -0.38m below groundY.
   addMesh(THREE, group, new THREE.BoxGeometry(width, 3.88, 0.36), frame, 0, 1.56, 0.04);
   const windowWidth = width - 0.40;
-  addMesh(THREE, group, new THREE.PlaneGeometry(windowWidth, 2.72), glazing, 0, 1.86, 0.223);
+  const tile = INTERIOR_TILES[pose.storeId];
+  const glzGeo = tile
+    ? makeInteriorTilePlaneGeometry(windowWidth, 2.72, tile)
+    : new THREE.PlaneGeometry(windowWidth, 2.72);
+  addMesh(THREE, group, glzGeo, interiorMaterial, 0, 1.86, 0.223);
 
   const bays = 3;
   const mullions = [
@@ -585,40 +895,15 @@ function addStreetfrontShop(THREE, group, pose, frame, glazing, pavement) {
   return { sign, trim, portal: null };
 }
 
-export function createStorefronts(THREE, scene, { sampleGroundY } = {}) {
+export function createStorefrontsStepper(THREE, scene, { sampleGroundY, onTextureReady, onStoreAdded } = {}) {
   activeSampleGroundY = sampleGroundY ?? null;
   sampledPoseCache.clear();
 
   const root = micro(new THREE.Group());
   root.name = 'ops-storefronts';
   const frame = new THREE.MeshStandardMaterial({ color: '#30383a', metalness: 0.62, roughness: 0.39 });
-  const glazingTexture = canvasTexture(THREE, 512, 256, (ctx, width, height) => {
-    const interior = ctx.createLinearGradient(0, 0, 0, height);
-    interior.addColorStop(0, '#493029');
-    interior.addColorStop(0.27, '#ac7649');
-    interior.addColorStop(0.72, '#77523d');
-    interior.addColorStop(1, '#322824');
-    ctx.fillStyle = interior;
-    ctx.fillRect(0, 0, width, height);
-    for (const x of [84, 258, 428]) {
-      const light = ctx.createRadialGradient(x, 73, 4, x, 73, 98);
-      light.addColorStop(0, '#ffe0a9ae');
-      light.addColorStop(1, '#ffc48700');
-      ctx.fillStyle = light;
-      ctx.fillRect(x - 98, 0, 196, 171);
-      ctx.fillStyle = '#49312b';
-      ctx.fillRect(x - 17, 48, 34, 7);
-      ctx.fillStyle = '#ffd3a1';
-      ctx.fillRect(x - 15, 55, 30, 3);
-      ctx.fillStyle = '#382a26';
-      ctx.fillRect(x - 45, 167, 90, 9);
-      ctx.fillRect(x - 3, 176, 6, 39);
-    }
-  });
-  const glazing = new THREE.MeshStandardMaterial({
-    map: glazingTexture, emissiveMap: glazingTexture, emissive: '#f4ad65',
-    emissiveIntensity: 0.74, roughness: 0.27, metalness: 0.16,
-  });
+  const interiorMaterial = getSharedInteriorMaterial(THREE, onTextureReady);
+  void ensureStorefrontTextureLoaded();
   const pavementTexture = canvasTexture(THREE, 128, 64, (ctx, width, height) => {
     ctx.save();
     ctx.translate(width / 2, height / 2);
@@ -651,7 +936,10 @@ export function createStorefronts(THREE, scene, { sampleGroundY } = {}) {
   });
 
   const stores = new Map();
-  for (const { storeId } of STOREFRONT_POSES) {
+  let nextStoreIdx = 0;
+
+  function buildStoreAt(idx) {
+    const { storeId } = STOREFRONT_POSES[idx];
     const pose = getStorePose(storeId, activeSampleGroundY);
     const group = micro(new THREE.Group());
     group.name = `ops-storefront-${storeId}`;
@@ -663,10 +951,11 @@ export function createStorefronts(THREE, scene, { sampleGroundY } = {}) {
       ? addNativeFascia(THREE, group, pose, frame)
       : pose.style === 'b1-totem'
         ? addB1Totem(THREE, group, pose, frame, chevronTexture)
-        : addStreetfrontShop(THREE, group, pose, frame, glazing, pavement);
+        : addStreetfrontShop(THREE, group, pose, frame, interiorMaterial, pavement);
 
     stores.set(storeId, { pose, group, ...parts });
     root.add(group);
+    onStoreAdded?.(group);
   }
 
   const beacon = micro(new THREE.Group());
@@ -754,12 +1043,35 @@ export function createStorefronts(THREE, scene, { sampleGroundY } = {}) {
       if (!object.isMesh) return;
       if (object.isInstancedMesh) object.dispose();
       object.geometry.dispose();
-      materials.add(object.material);
-      if (object.material.map) textures.add(object.material.map);
+      if (!object.material?.userData?.sharedAtlas) {
+        materials.add(object.material);
+        if (object.material?.map) textures.add(object.material.map);
+      }
     });
     for (const material of materials) material.dispose();
     for (const texture of textures) texture.dispose();
   }
 
-  return { root, setActiveStore, update, getStorePose, getAllPoses: () => STOREFRONT_POSES, dispose };
+  const api = { root, setActiveStore, update, getStorePose, getAllPoses: () => STOREFRONT_POSES, dispose };
+  function step(maxStores = Infinity) {
+    let built = 0;
+    const start = typeof performance !== 'undefined' ? performance.now() : 0;
+    while (nextStoreIdx < STOREFRONT_POSES.length && built < maxStores) {
+      buildStoreAt(nextStoreIdx++);
+      built++;
+      if (maxStores < Infinity && typeof performance !== 'undefined' && performance.now() - start >= 12) {
+        break;
+      }
+    }
+    return nextStoreIdx >= STOREFRONT_POSES.length;
+  }
+  function finish() {
+    step(Infinity);
+    return api;
+  }
+  return { storefronts: api, step, finish };
+}
+
+export function createStorefronts(THREE, scene, options = {}) {
+  return createStorefrontsStepper(THREE, scene, options).finish();
 }

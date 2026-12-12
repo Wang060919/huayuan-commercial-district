@@ -9,7 +9,7 @@ import { applyColabUpgrade } from './colab-upgrade.js';
 import { addSouthFinishes } from './south-finishes.js';
 import { addLandmarkFinishes } from './landmarks.js';
 import { addRoads } from './roads.js';
-import { captureEntrance, prepareEntranceProbes } from './plaza-probe.js';
+import { createEntranceProbeStepper, prepareEntranceProbes } from './plaza-probe.js';
 import { createWetReflections, rainCoverUniforms } from './wet-reflections.js';
 import { addBlocks } from './blocks.js';
 import { addPlants } from './plants.js';
@@ -17,19 +17,19 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createOpsController } from './ops/controller.js';
 import { createStreetGuide } from './ops/guide.js';
 import { createOpsOverlay, getMerchantPressure } from './ops/overlay.js';
-import { classifyCloudSurface, createPointCloudController } from './ops/pointcloud.js';
-import { ANCHOR_MAP, STORES, simSecToEnvKey } from './ops/scenarios.js';
+import { BUILDING_HEAT_ZONES, classifyCloudSurface, createPointCloudController } from './ops/pointcloud.js';
+import { ANCHOR_MAP, STORES, STORE_MAP, simSecToEnvKey } from './ops/scenarios.js';
 import { getEnvAtTime } from './ops/simulation.js';
 import * as StorefrontsMod from './ops/storefronts.js';
 
-const { createStorefronts, buildVisualGuidePoints, getStorePose, prepareStorefrontGlb } = StorefrontsMod;
+const { createStorefrontsStepper, buildVisualGuidePoints, getStorePose, prepareStorefrontGlb, ensureStorefrontTextureLoaded, STOREFRONT_POSES } = StorefrontsMod;
 
 const byId = (id) => document.getElementById(id);
 const vec = (values) => new THREE.Vector3(...values);
 import { viewports, pose, filmPose, filmDuration } from './tour.js';
 const filmMode = new URLSearchParams(location.search).get('film') === '1';
 const MACRO_DETAIL = /地面|地坪|铺装|地形|路面|道路|广场|塔楼|双塔|北塔|南塔|钟楼|主楼|大屏|媒体|幕墙|terrain|pavement|plaza|tower|media/i;
-const MICRO_DETAIL = /展厅|橱窗|室内|桌椅|陈列|扶梯|书架|吊灯|踢脚|倒角|座椅|排水|路缘|填缝|嵌缝|轮胎|内饰|interior|trim|furniture|drain|curb/i;
+const MICRO_DETAIL = /展厅|橱窗|室内|桌椅|陈列|扶梯|书架|吊灯|踢脚|倒角|座椅|排水|路缘|填缝|嵌缝|轮胎|内饰|正弘展车|interior|trim|furniture|drain|curb/i;
 document.body.classList.toggle('film', filmMode);
 import { hideOfflineTraffic, makeStreetLife } from './street-life.js';
 
@@ -53,20 +53,53 @@ function takePayloadBytes(id) {
   return { rawBytes: decodeBase64Bytes(b64), compression };
 }
 
+function isIdentityMatrix(mat) {
+  const e = mat.elements;
+  return (
+    e[0] === 1 && e[5] === 1 && e[10] === 1 && e[15] === 1 &&
+    Math.abs(e[1]) < 1e-6 && Math.abs(e[2]) < 1e-6 && Math.abs(e[3]) < 1e-6 &&
+    Math.abs(e[4]) < 1e-6 && Math.abs(e[6]) < 1e-6 && Math.abs(e[7]) < 1e-6 &&
+    Math.abs(e[8]) < 1e-6 && Math.abs(e[9]) < 1e-6 && Math.abs(e[11]) < 1e-6 &&
+    Math.abs(e[12]) < 1e-6 && Math.abs(e[13]) < 1e-6 && Math.abs(e[14]) < 1e-6
+  );
+}
+
 const cachedDecoderBuffers = new Map();
 function releaseDracoCache() {
   cachedDecoderBuffers.clear();
 }
 
+function waitForDomReady() {
+  if (document.readyState !== 'loading') return Promise.resolve();
+  return window.__twinPreload?.domReady ?? new Promise((resolve) => {
+    document.addEventListener('DOMContentLoaded', resolve, { once: true });
+  });
+}
+
 function bytesAsync(id) {
-  if ((id === 'dracoJS' || id === 'dracoWASM') && cachedDecoderBuffers.has(id)) {
+  const isDraco = id === 'dracoJS' || id === 'dracoWASM';
+  if (isDraco && cachedDecoderBuffers.has(id)) {
     return cachedDecoderBuffers.get(id);
   }
-  const { rawBytes, compression } = takePayloadBytes(id);
-  const promise = compression
-    ? new Response(new Blob([rawBytes]).stream().pipeThrough(new DecompressionStream(compression))).arrayBuffer()
-    : Promise.resolve(rawBytes.buffer);
-  if (id === 'dracoJS' || id === 'dracoWASM') {
+  if (isDraco || id === 'modelbytes') {
+    const preloaded = window.__twinPreload?.[id];
+    if (preloaded) {
+      delete window.__twinPreload[id];
+      const promise = Promise.resolve(preloaded);
+      if (isDraco) cachedDecoderBuffers.set(id, promise);
+      return promise;
+    }
+  }
+  const promise = (async () => {
+    if (!byId(id) || document.readyState === 'loading') {
+      await waitForDomReady();
+    }
+    const { rawBytes, compression } = takePayloadBytes(id);
+    return compression
+      ? new Response(new Blob([rawBytes]).stream().pipeThrough(new DecompressionStream(compression))).arrayBuffer()
+      : rawBytes.buffer;
+  })();
+  if (isDraco) {
     cachedDecoderBuffers.set(id, promise);
   }
   return promise;
@@ -158,28 +191,60 @@ async function createOpsEngineClient(workerCode) {
 }
 
 function getHeatNodes({ merchants, simSec, events, overrides }) {
-  const nodes = STORES.map(({ id, x, z, isHotHub }) => {
-    const { queueGap, freeTables, capacity } = merchants[id];
+  const nodes = BUILDING_HEAT_ZONES.map((zone, index) => {
+    let maxGap = 0;
+    let maxSurplusRatio = 0;
+    let isHotHub = false;
+    for (const id of zone.storeIds) {
+      const m = merchants[id];
+      if (!m) continue;
+      if (m.queueGap > maxGap) maxGap = m.queueGap;
+      if (STORE_MAP[id]?.isHotHub) isHotHub = true;
+      const ratio = m.freeTables / Math.max(1, m.capacity / 4);
+      if (ratio > maxSurplusRatio) maxSurplusRatio = ratio;
+    }
+    const pressure = maxGap > 0
+      ? Math.min(1, 0.45 + 0.55 * (maxGap / (isHotHub ? 8 : 4)))
+      : 0;
+    const surplus = maxGap > 0 || maxSurplusRatio <= 0
+      ? 0
+      : Math.min(1, 0.38 + 0.62 * Math.min(1, maxSurplusRatio));
     return {
-      x, z, radius: queueGap ? 55 + Math.min(35, queueGap * 5) : isHotHub ? 68 : 50,
-      pressure: Math.min(1, queueGap / (isHotHub ? 8 : 4)),
-      surplus: queueGap ? 0 : Math.min(1, freeTables / Math.max(1, capacity / 4)),
-      theme: id === 'S05' || id === 'S11' || id === 'S12' ? 'mint' : undefined,
+      kind: 'building',
+      x: (zone.x0 + zone.x1) / 2,
+      baseY: zone.baseY,
+      z: (zone.z0 + zone.z1) / 2,
+      topY: zone.topY,
+      halfX: (zone.x1 - zone.x0) / 2,
+      halfZ: (zone.z1 - zone.z0) / 2,
+      feather: zone.feather,
+      pressure,
+      surplus,
+      phase: index * 1.17,
     };
   });
-  const zhenghong = nodes[STORES.findIndex(store => store.id === 'S01')];
-  // The twin towers rise from opposite ends of the podium roof.
-  Object.assign(zhenghong, { x: 132, y: 34, z: -698, radius: 72, theme: 'amber' });
-  nodes.push({ ...zhenghong, z: -582, radius: 62 });
   const { netState } = getEnvAtTime(simSec, events, overrides);
   if (netState.jhClosed) {
     const { x, z, eastX, eastZ } = ANCHOR_MAP.A07;
-    nodes.push({ x, z, radius: 63, pressure: 0, surplus: 0, closure: 1 });
-    nodes.push({ x: eastX, z: eastZ, radius: 63, pressure: 0, surplus: 0, closure: 1 });
+    nodes.push({
+      kind: 'closure',
+      x: (x + eastX) / 2,
+      z: (z + eastZ) / 2,
+      radius: 28,
+      height: 16,
+      closure: 1,
+    });
   }
   if (netState.nongyeClosed) {
     const { x, z, eastX, eastZ } = ANCHOR_MAP.A11;
-    nodes.push({ x: (x + eastX) / 2, z: (z + eastZ) / 2, radius: 53, pressure: 0, surplus: 0, closure: 1 });
+    nodes.push({
+      kind: 'closure',
+      x: (x + eastX) / 2,
+      z: (z + eastZ) / 2,
+      radius: 26,
+      height: 14,
+      closure: 1,
+    });
   }
   return nodes;
 }
@@ -202,7 +267,8 @@ async function main() {
     );
     const draco = new DRACOLoader()
       .setDecoderPath({ js: decoderURLs[0], wasm: decoderURLs[1] })
-      .setWorkerLimit(Math.min(4, navigator.hardwareConcurrency || 4));
+      .setWorkerLimit(Math.min(8, Math.max(4, (navigator.hardwareConcurrency || 4) - 1)))
+      .preload();
     return { draco, decoderURLs };
   });
   const modelBytesPromise = bytesAsync('modelbytes');
@@ -226,6 +292,7 @@ async function main() {
     powerPreference: 'high-performance',
     preserveDrawingBuffer: filmMode,
   });
+  renderer.debug.checkShaderErrors = new URLSearchParams(location.search).has('debugShaders');
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = true;
@@ -237,7 +304,7 @@ async function main() {
   const camera = new THREE.PerspectiveCamera(42, 1, 0.25, 26000);
   const lookReference = new THREE.Vector3();
   const atmosphere = setupAtmosphere(renderer, scene);
-  if (filmMode) atmosphere.initContext();
+  if (filmMode) atmosphere.preloadContext();
   const hemisphere=new THREE.HemisphereLight(0x3b5896, 0x111622, 0.26);
   scene.add(hemisphere);
   const sun = new THREE.DirectionalLight(0xff9254, 1.48);
@@ -324,12 +391,9 @@ async function main() {
     hideOfflineTraffic(asset.scene);
     updateLandmarks = addLandmarkFinishes(THREE, asset, scene);
     addSouthFinishes(asset);
-    washers = addBankLighting(THREE, asset, scene);
+    washers = addBankLighting(THREE, asset, scene, { deferDetail: !filmMode });
     updateColabGI = applyColabUpgrade(THREE, asset, scene);
-    // Keep Colab_GI_Carrier hidden before batching so its 3 unused carrier meshes/textures are not rendered.
-    const giCarrier = asset.scene.getObjectByName('Colab_GI_Carrier');
-    if (giCarrier) giCarrier.traverse((c) => { c.visible = false; });
-    setRoadLights = addRoads(THREE, asset, scene);
+    setRoadLights = addRoads(THREE, asset, scene, { deferDetail: !filmMode });
     addBlocks(THREE, asset, scene);
     asset.scene.traverseVisible((o) => {
       if (!o.isMesh || o.isInstancedMesh || !o.geometry?.attributes?.position) return;
@@ -347,7 +411,7 @@ async function main() {
         });
       }
     });
-    prepareStorefrontGlb?.(asset.scene);
+    prepareStorefrontGlb?.(asset.scene, { deferTexture: !filmMode, onTextureReady: () => { dirty = true; } });
   } finally {
     if (dracoHandle) {
       dracoHandle.draco.dispose();
@@ -356,7 +420,7 @@ async function main() {
     }
     if (filmMode) releaseDracoCache();
   }
-  let groundEntries = null;
+  let groundEntries = null, pendingGroundGrids = null, groundGridsDone = false;
   function ensureGroundEntries() {
     if (groundEntries) return groundEntries;
     groundEntries = [];
@@ -367,6 +431,8 @@ async function main() {
       if (!g.boundingBox) g.computeBoundingBox();
       box.copy(g.boundingBox).applyMatrix4(item.matrixWorld);
       if (box.min.y > 3.5 || box.max.y < -3.0) continue;
+      const { index, attributes: { position } } = g;
+      const triCount = (index ? index.count : position.count) / 3;
       groundEntries.push({
         mesh: item.mesh,
         matrixWorld: item.matrixWorld,
@@ -374,11 +440,39 @@ async function main() {
         maxX: box.max.x + 0.05,
         minZ: box.min.z - 0.05,
         maxZ: box.max.z + 0.05,
+        triCount,
         cells: null,
         wideTris: null,
       });
     }
     return groundEntries;
+  }
+  function stepGroundGrids() {
+    if (groundGridsDone) return true;
+    const entries = ensureGroundEntries();
+    if (!pendingGroundGrids) {
+      const queries = [];
+      for (const pose of STOREFRONT_POSES) {
+        const [x, z] = pose.facade;
+        queries.push([x, z], pose.arrival);
+        if (pose.style === 'streetfront') {
+          queries.push([x + Math.sin(pose.yaw) * 0.55, z + Math.cos(pose.yaw) * 0.55]);
+        }
+      }
+      pendingGroundGrids = entries.filter((entry) =>
+        entry.triCount > 256 &&
+        !entry.cells &&
+        queries.some(([qx, qz]) => qx >= entry.minX && qx <= entry.maxX && qz >= entry.minZ && qz <= entry.maxZ),
+      );
+    }
+    const start = performance.now();
+    while (pendingGroundGrids.length) {
+      const entry = pendingGroundGrids.shift();
+      if (!entry.cells) buildGroundMeshGrid(entry);
+      if (performance.now() - start >= 8) break;
+    }
+    if (!pendingGroundGrids.length) groundGridsDone = true;
+    return groundGridsDone;
   }
   function buildGroundMeshGrid(entry) {
     const { mesh, matrixWorld } = entry;
@@ -613,51 +707,9 @@ async function main() {
     mergedSolidCache.set(key, sharedMat);
     return sharedMat;
   }
-  const batches = new Map(),
-    others = [];
-  const batchBox = new THREE.Box3(),
-    batchSize = new THREE.Vector3(),
-    batchCenter = new THREE.Vector3();
-  asset.scene.traverse((o) => {
-    if (!o.isMesh || !o.visible) return;
-    const materials = [o.material].flat();
-    for (const material of materials) tagMirrorFlags(material);
-    const name = [o.name, ...materials.map(m => m.name)].join(' ');
-    let cloudName = name;
-    for (let p = o.parent; p && p !== asset.scene; p = p.parent) cloudName += ' ' + p.name;
-    const pavement = materials.some(m => m.userData.pavementReceiver);
-    if (o.isInstancedMesh) {
-      if (!o.boundingBox) o.computeBoundingBox();
-    } else if (!o.geometry.boundingBox) {
-      o.geometry.computeBoundingBox();
-    }
-    batchBox.copy(o.boundingBox ?? o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
-    batchBox.getSize(batchSize);
-    batchBox.getCenter(batchCenter);
-    const protect = pavement || MACRO_DETAIL.test(name) || materials.some(m => m.userData.landmarkEmitter);
-    const small = Math.max(batchSize.x, batchSize.y, batchSize.z) < 4.2 && batchSize.y < 5.5;
-    const tier = !protect && (small || MICRO_DETAIL.test(name)) ? 'micro' : 'macro';
-    const cloudClass = classifyCloudSurface(cloudName, batchBox, pavement);
-    o.userData.detailTier = tier;
-    o.userData.cloudClass = cloudClass;
-    if (Array.isArray(o.material) || o.isInstancedMesh || o.isSkinnedMesh) {
-      others.push(o);
-      return;
-    }
-    const m = o.material;
-    const zone =
-      tier === 'micro'
-        ? `${Math.floor(batchCenter.x / 130)},${Math.floor(batchCenter.z / 130)}`
-        : Math.max(batchSize.x, batchSize.z) > 550
-        ? 'global'
-        : batchCenter.z < -250
-          ? 'north'
-          : batchCenter.z > 350
-            ? 'south'
-            : 'mid';
-
+  function buildBatchedEntryGeometry(o, m, matrixWorld) {
     const g = o.geometry.clone();
-    g.applyMatrix4(o.matrixWorld);
+    if (!isIdentityMatrix(matrixWorld)) g.applyMatrix4(matrixWorld);
     const usedUVs = new Set([0]);
     for (const map of [m.map, m.roughnessMap, m.normalMap, m.bumpMap, m.emissiveMap, m.aoMap, m.lightMap, m.alphaMap, m.metalnessMap]) {
       if (map) usedUVs.add(map.channel ?? 0);
@@ -704,7 +756,86 @@ async function main() {
         g.setAttribute('aEmissive', new THREE.BufferAttribute(emi, 3));
       }
     }
+    return { g, batchMat };
+  }
+  function flushBatches(batchMap, { onMesh } = {}) {
+    for (const bucket of batchMap.values()) {
+      const { m, tier, cloudClass, hasIdx, hasNonIdx } = bucket;
+      let { gs } = bucket;
+      const castsShadow = tier === 'macro' && !m.transparent && !m.userData.pavementReceiver;
+      if (hasIdx && hasNonIdx) {
+        gs = gs.map((g) => {
+          if (!g.index) return g;
+          const ni = g.toNonIndexed();
+          g.dispose();
+          return ni;
+        });
+      }
+      const merged = gs.length === 1 ? gs[0] : mergeGeometries(gs, false);
+      for (const geometry of merged ? [merged] : gs) {
+        geometry.computeBoundingSphere();
+        const ob = new THREE.Mesh(geometry, m);
+        ob.matrixAutoUpdate = false;
+        ob.castShadow = castsShadow;
+        ob.receiveShadow = true;
+        ob.userData.detailTier = tier;
+        ob.userData.cloudClass = cloudClass;
+        scene.add(ob);
+        onMesh?.(ob);
+      }
+      if (merged && gs.length > 1) for (const g of gs) g.dispose();
+    }
+  }
+  const deferMicro = !filmMode;
+  const deferredMicroEntries = [];
+  const batches = new Map(),
+    others = [];
+  const batchBox = new THREE.Box3(),
+    batchSize = new THREE.Vector3(),
+    batchCenter = new THREE.Vector3();
+  asset.scene.traverse((o) => {
+    if (!o.isMesh || !o.visible) return;
+    const materials = [o.material].flat();
+    for (const material of materials) tagMirrorFlags(material);
+    const name = [o.name, ...materials.map(m => m.name)].join(' ');
+    let cloudName = name;
+    for (let p = o.parent; p && p !== asset.scene; p = p.parent) cloudName += ' ' + p.name;
+    const pavement = materials.some(m => m.userData.pavementReceiver);
+    if (o.isInstancedMesh) {
+      if (!o.boundingBox) o.computeBoundingBox();
+    } else if (!o.geometry.boundingBox) {
+      o.geometry.computeBoundingBox();
+    }
+    batchBox.copy(o.boundingBox ?? o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    batchBox.getSize(batchSize);
+    batchBox.getCenter(batchCenter);
+    const protect = pavement || MACRO_DETAIL.test(name) || materials.some(m => m.userData.landmarkEmitter);
+    const small = Math.max(batchSize.x, batchSize.y, batchSize.z) < 4.2 && batchSize.y < 5.5;
+    const tier = !protect && (small || MICRO_DETAIL.test(name)) ? 'micro' : 'macro';
+    const cloudClass = classifyCloudSurface(cloudName, batchBox, pavement);
+    o.userData.detailTier = tier;
+    o.userData.cloudClass = cloudClass;
+    if (Array.isArray(o.material) || o.isInstancedMesh || o.isSkinnedMesh) {
+      others.push(o);
+      return;
+    }
+    const m = o.material;
+    const zone =
+      tier === 'micro'
+        ? `${Math.floor(batchCenter.x / 130)},${Math.floor(batchCenter.z / 130)}`
+        : Math.max(batchSize.x, batchSize.z) > 550
+        ? 'global'
+        : batchCenter.z < -250
+          ? 'north'
+          : batchCenter.z > 350
+            ? 'south'
+            : 'mid';
 
+    if (deferMicro && tier === 'micro') {
+      deferredMicroEntries.push({ o, m, zone, tier, cloudClass, matrixWorld: o.matrixWorld.clone() });
+      return;
+    }
+    const { g, batchMat } = buildBatchedEntryGeometry(o, m, o.matrixWorld);
     const key = [zone, tier, cloudClass, batchMat.uuid, Object.keys(g.attributes).sort().join(',')].join('|');
     if (!batches.has(key)) batches.set(key, { m: batchMat, gs: [], tier, cloudClass, hasIdx: false, hasNonIdx: false });
     const bucket = batches.get(key);
@@ -712,31 +843,7 @@ async function main() {
     else bucket.hasNonIdx = true;
     bucket.gs.push(g);
   });
-  for (const bucket of batches.values()) {
-    const { m, tier, cloudClass, hasIdx, hasNonIdx } = bucket;
-    let { gs } = bucket;
-    const castsShadow = tier === 'macro' && !m.transparent && !m.userData.pavementReceiver;
-    if (hasIdx && hasNonIdx) {
-      gs = gs.map((g) => {
-        if (!g.index) return g;
-        const ni = g.toNonIndexed();
-        g.dispose();
-        return ni;
-      });
-    }
-    const merged = gs.length === 1 ? gs[0] : mergeGeometries(gs, false);
-    for (const geometry of merged ? [merged] : gs) {
-      geometry.computeBoundingSphere();
-      const ob = new THREE.Mesh(geometry, m);
-      ob.matrixAutoUpdate = false;
-      ob.castShadow = castsShadow;
-      ob.receiveShadow = true;
-      ob.userData.detailTier = tier;
-      ob.userData.cloudClass = cloudClass;
-      scene.add(ob);
-    }
-    if (merged && gs.length > 1) for (const g of gs) g.dispose();
-  }
+  flushBatches(batches);
   for (const o of others) {
     scene.attach(o);
     const ms = [o.material].flat();
@@ -748,6 +855,9 @@ async function main() {
   {
     const activeGeometries = new Set();
     scene.traverse((o) => { if (o.isMesh && o.geometry) activeGeometries.add(o.geometry); });
+    for (const entry of deferredMicroEntries) {
+      if (entry.o.geometry) activeGeometries.add(entry.o.geometry);
+    }
     asset.scene.traverse((o) => {
       if (!o.isMesh || !o.geometry || activeGeometries.has(o.geometry)) return;
       const attrs = o.geometry.attributes;
@@ -767,6 +877,21 @@ async function main() {
   const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const prepared = new Set();
   const microMeshes = [];
+  function bindSingleMaterial(material) {
+    if (!material || prepared.has(material)) return;
+    prepared.add(material);
+    for (const map of [material.map, material.roughnessMap, material.normalMap, material.bumpMap, material.emissiveMap, material.aoMap, material.lightMap]) {
+      if (map?.isTexture && !map.isRenderTargetTexture) map.anisotropy = maxAnisotropy;
+    }
+    atmosphere.bind(material);
+  }
+  function updateMicroVisibility(altitude, forceFullDetail) {
+    for (const { object, sphere, visible } of microMeshes) {
+      const nearby = altitude > 50 || sphere.center.distanceToSquared(camera.position) < (260 + sphere.radius) ** 2;
+      const show = visible && (forceFullDetail || (altitude < 110 && nearby));
+      if (object.visible !== show) object.visible = show;
+    }
+  }
   function prepareSceneObject(root, { trackMicro = false } = {}) {
     if (!root) return;
     root.traverse((object) => {
@@ -778,12 +903,7 @@ async function main() {
         microMeshes.push({ object, sphere, visible: object.visible });
       }
       for (const material of [object.material].flat()) {
-        if (!material || prepared.has(material)) continue;
-        prepared.add(material);
-        for (const map of [material.map, material.roughnessMap, material.normalMap, material.bumpMap, material.emissiveMap, material.aoMap, material.lightMap]) {
-          if (map?.isTexture && !map.isRenderTargetTexture) map.anisotropy = maxAnisotropy;
-        }
-        atmosphere.bind(material);
+        bindSingleMaterial(material);
       }
     });
   }
@@ -821,12 +941,73 @@ async function main() {
     weather.setCoverage(renderer, rainCover);
     dirty = true;
   }
+  let microBatchesReady = !deferMicro;
+  function ensureMicroBatches() {
+    if (microBatchesReady) return;
+    microBatchesReady = true;
+    if (!deferredMicroEntries.length) return;
+    const microBatches = new Map();
+    const strippedCandidates = [];
+    for (const { o, m, zone, tier, cloudClass, matrixWorld } of deferredMicroEntries) {
+      if (o.geometry) strippedCandidates.push(o.geometry);
+      const { g, batchMat } = buildBatchedEntryGeometry(o, m, matrixWorld);
+      const key = [zone, tier, cloudClass, batchMat.uuid, Object.keys(g.attributes).sort().join(',')].join('|');
+      if (!microBatches.has(key)) microBatches.set(key, { m: batchMat, gs: [], tier, cloudClass, hasIdx: false, hasNonIdx: false });
+      const bucket = microBatches.get(key);
+      if (g.index) bucket.hasIdx = true;
+      else bucket.hasNonIdx = true;
+      bucket.gs.push(g);
+    }
+    const altitude = camera.position.y;
+    const forceFullDetail = filmMode || external;
+    flushBatches(microBatches, {
+      onMesh(ob) {
+        prepareSceneObject(ob, { trackMicro: true });
+        const sphere = ob.geometry.boundingSphere;
+        const nearby = altitude > 50 || sphere.center.distanceToSquared(camera.position) < (260 + sphere.radius) ** 2;
+        ob.visible = forceFullDetail || (altitude < 110 && nearby);
+      },
+    });
+    const activeGeometries = new Set();
+    scene.traverse((o) => { if (o.isMesh && o.geometry) activeGeometries.add(o.geometry); });
+    for (const geo of strippedCandidates) {
+      if (activeGeometries.has(geo)) continue;
+      const attrs = geo.attributes;
+      for (const name of Object.keys(attrs)) {
+        if (name !== 'position') geo.deleteAttribute(name);
+      }
+    }
+    deferredMicroEntries.length = 0;
+    if (forceFullDetail || altitude < 110) dirty = true;
+  }
+  let roadFurnitureReady = !deferMicro;
+  function ensureRoadFurniture() {
+    if (roadFurnitureReady) return;
+    roadFurnitureReady = true;
+    setRoadLights.buildFurniture((group) => {
+      group.updateMatrixWorld(true);
+      prepareSceneObject(group, { trackMicro: true });
+      updateMicroVisibility(camera.position.y, filmMode || external);
+      if (filmMode || external || camera.position.y < 110) dirty = true;
+    });
+  }
   const guideObstructors = [];
-  {
+  let guideObstructorsReady = false;
+  function isDescendantOf(obj, root) {
+    for (let cur = obj; cur; cur = cur.parent) {
+      if (cur === root) return true;
+    }
+    return false;
+  }
+  function ensureGuideObstructors() {
+    if (guideObstructorsReady) return guideObstructors;
+    guideObstructorsReady = true;
     const box = new THREE.Box3();
     const skipName = /树|叶|tree|leaf|foliage|灌木|plant|car|auto|ferrari|sedan|wheel|person|walker|pedestrian|ground|road|curb|floor|plaza|water|puddle|wet/i;
     scene.traverse((o) => {
-      if (!o.isMesh || !o.visible || o.isInstancedMesh) return;
+      if (!o.isMesh || o.isInstancedMesh) return;
+      if (!o.visible && o.userData?.detailTier !== 'micro') return;
+      if (storefronts?.root && isDescendantOf(o, storefronts.root)) return;
       const ms = [o.material].flat();
       if (ms.every((m) => m.blending === THREE.AdditiveBlending || m.userData?.pavementReceiver)) return;
       if (skipName.test(o.name || '') || ms.every((m) => skipName.test(m.name || ''))) return;
@@ -835,12 +1016,13 @@ async function main() {
       box.copy(g.boundingBox).applyMatrix4(o.matrixWorld);
       if (box.max.y - box.min.y > 1.5) guideObstructors.push(o);
     });
+    if (storefronts?.root && !guideObstructors.includes(storefronts.root)) {
+      guideObstructors.push(storefronts.root);
+    }
+    return guideObstructors;
   }
-  let contextReady = filmMode;
-  function ensureContext() {
-    if (contextReady) return;
-    contextReady = true;
-    const added = atmosphere.initContext();
+  function wireContextRoots(added) {
+    if (!added?.length) return;
     for (const root of added) {
       root.traverse((obj) => {
         if (!obj.isMesh) return;
@@ -856,14 +1038,37 @@ async function main() {
     }
     dirty = true;
   }
-  let probesReady = false;
-  function ensureProbes() {
-    if (probesReady) return;
-    probesReady = true;
-    atmosphere.setEntrance(captureEntrance(THREE, renderer, scene, {
+  let contextReady = false;
+  function ensureContext() {
+    if (contextReady) return;
+    contextReady = true;
+    wireContextRoots(atmosphere.initContext(wireContextRoots));
+  }
+  let probeStepper = null, guomaoProbeDone = false, entranceProbeDone = false, probesReady = false;
+  function ensureProbeStepper() {
+    return (probeStepper ??= createEntranceProbeStepper(THREE, renderer, scene, {
       pmremGenerator: atmosphere.getPMREMGenerator(),
     }));
+  }
+  function ensureGuomaoProbe() {
+    if (guomaoProbeDone) return;
+    guomaoProbeDone = true;
+    const guomao = ensureProbeStepper().bakeGuomao();
+    atmosphere.setEntrance({ guomao }, { done: entranceProbeDone });
+    if (filmMode || external || camera.position.y < 110) dirty = true;
+  }
+  function ensureEntranceProbe() {
+    if (entranceProbeDone) return;
+    entranceProbeDone = true;
+    const entrance = ensureProbeStepper().bakeEntrance();
+    atmosphere.setEntrance({ entrance }, { done: true });
+    probesReady = true;
     dirty = true;
+  }
+  function ensureProbes() {
+    if (probesReady) return;
+    ensureGuomaoProbe();
+    ensureEntranceProbe();
   }
   let plantsReady = false, setTreeLights = null;
   function ensurePlants() {
@@ -879,12 +1084,13 @@ async function main() {
         child.traverseVisible(collectPickBounds);
       }
     }
+    updateMicroVisibility(camera.position.y, filmMode || external);
     setTreeLights(atmosphere.night.value);
-    dirty = true;
+    if (filmMode || external || camera.position.y < 110) dirty = true;
   }
-  let storefronts = null;
+  let storefronts = null, storefrontStepper = null, storefrontsDone = false;
   function attachStorefrontsObstructor() {
-    if (!storefronts) return;
+    if (!storefronts || !guideObstructorsReady) return;
     if (streetGuide) {
       if (typeof streetGuide.addObstructor === 'function') {
         streetGuide.addObstructor(storefronts.root);
@@ -895,12 +1101,29 @@ async function main() {
       guideObstructors.push(storefronts.root);
     }
   }
+  function stepStorefronts(maxStores = 2) {
+    void ensureStorefrontTextureLoaded?.();
+    if (storefrontsDone) return true;
+    if (!storefrontStepper) {
+      storefrontStepper = createStorefrontsStepper(THREE, scene, {
+        sampleGroundY: sampleGlbGroundY,
+        onTextureReady: () => { dirty = true; },
+        onStoreAdded: (group) => prepareSceneObject(group),
+      });
+      storefronts = storefrontStepper.storefronts;
+      prepareSceneObject(storefronts.root);
+      attachStorefrontsObstructor();
+      const forceFullDetail = filmMode || external;
+      storefronts.root.visible = forceFullDetail || camera.position.y - 0.8 <= 145;
+    }
+    storefrontsDone = maxStores === Infinity
+      ? (storefrontStepper.finish(), true)
+      : storefrontStepper.step(maxStores);
+    if (storefronts.root.visible) dirty = true;
+    return storefrontsDone;
+  }
   function ensureStorefronts() {
-    if (storefronts) return storefronts;
-    storefronts = createStorefronts(THREE, scene, { sampleGroundY: sampleGlbGroundY });
-    prepareSceneObject(storefronts.root);
-    attachStorefrontsObstructor();
-    dirty = true;
+    stepStorefronts(Infinity);
     return storefronts;
   }
   let pedestriansReady = !filmMode ? false : streetLife.isPedestriansReady();
@@ -919,6 +1142,9 @@ async function main() {
   let wet = null;
   function ensureWet() {
     if (wet) return wet;
+    ensureMicroBatches();
+    setRoadLights.upgradeSurfaces(scene, bindSingleMaterial, Infinity);
+    ensureRoadFurniture();
     ensureContext();
     ensurePlants();
     ensurePedestrians();
@@ -930,9 +1156,13 @@ async function main() {
   function ensureStreetDetailSync() {
     if (streetDetailSynced) return;
     streetDetailSynced = true;
+    ensureMicroBatches();
+    setRoadLights.upgradeSurfaces(scene, bindSingleMaterial, Infinity);
+    ensureRoadFurniture();
     ensureContext();
     ensurePlants();
     ensureStorefronts();
+    void ensureStorefrontTextureLoaded?.();
     ensurePedestrians();
     ensureProbes();
     ensureWeatherCover();
@@ -941,6 +1171,8 @@ async function main() {
     void ensureHero();
   }
   async function ensureStreetDetail() {
+    wireContextRoots(await atmosphere.initContextAsync());
+    contextReady = true;
     ensureStreetDetailSync();
     await ensureHero();
   }
@@ -1044,6 +1276,9 @@ async function main() {
     if (!streetDetailSynced && (forceFullDetail || altitude < 180)) {
       ensureStreetDetailSync();
     }
+    if (!heroSyncPromise && (forceFullDetail || altitude < 120)) {
+      void ensureHero();
+    }
     const cloudMode = forceFullDetail ? 'off'
       : pointCloud?.isFullyActive() ? 'direct' : pointCloud?.isSweeping() ? 'sweep' : 'off';
     if (storefronts) {
@@ -1052,11 +1287,7 @@ async function main() {
         storefronts.update(now / 1000, camera.position, { maxDist: 320, isFullDetail: forceFullDetail });
       }
     }
-    for (const { object, sphere, visible } of microMeshes) {
-      const nearby = altitude > 50 || sphere.center.distanceToSquared(camera.position) < (260 + sphere.radius) ** 2;
-      const show = visible && (forceFullDetail || (altitude < 110 && nearby));
-      if (object.visible !== show) object.visible = show;
-    }
+    updateMicroVisibility(altitude, forceFullDetail);
     streetLife.update(streetTime, night, wetness, drizzle, camera.position, forceFullDetail);
     updateLandmarks(streetTime,night);
     updateColabGI(night);
@@ -1249,7 +1480,7 @@ async function main() {
         move=null;
         setLivePose(pose(selected,vec(v.eye),vec(v.aim),v.fov,false));
       }
-      draw();
+      if (firstFrameReady) draw();
     }
   }
   // Movement is derived from the camera pose. A surface picked on mouse-down exists only for that gesture.
@@ -1277,9 +1508,7 @@ async function main() {
     pickBoundsReady = true;
     asset.scene.traverseVisible(collectPickBounds);
     for (const o of others) collectPickBounds(o);
-    for (const name of ['花园路 · 交通设施及地铁入口示意', '行道树 · 石材树池']) {
-      scene.getObjectByName(name)?.traverseVisible(collectPickBounds);
-    }
+    scene.getObjectByName('行道树 · 石材树池')?.traverseVisible(collectPickBounds);
   }
   const normalMatrix=new THREE.Matrix3();
   const localRay=new THREE.Ray(), pickPoint=new THREE.Vector3(), boxHits=[];
@@ -1287,7 +1516,8 @@ async function main() {
   const carBox=new THREE.Box3(), carTransform=new THREE.Object3D(), carInverse=new THREE.Matrix4();
   let handling = null,
     lastRange = 48,
-    initialized = false;
+    initialized = false,
+    firstFrameReady = false;
   const upAxis = new THREE.Vector3(0, 1, 0);
   const groundPoint = new THREE.Vector3(), gestureAnchor = new THREE.Vector3(), eyeDirection = new THREE.Vector3();
   const gesturePlane = new THREE.Plane();
@@ -1686,6 +1916,7 @@ async function main() {
 
   if (filmMode) await ensureStreetDetail();
   size();
+  let opsInitialized = false;
   let cloudWarmedUp = false;
   function warmupPointCloud() {
     if (cloudWarmedUp || !pointCloud) return;
@@ -1758,16 +1989,17 @@ async function main() {
         setEnvTimeAndWeather(simSec, nextWeather) {
           const envKey = simSecToEnvKey(simSec);
           const now = performance.now();
+          const selectAt = opsInitialized ? now : -1e6;
           if (envKey !== targetTimeKey) {
             targetTimeKey = envKey;
-            timeControl.select([envKey], now);
+            timeControl.select([envKey], selectAt);
             for (const button of document.querySelectorAll('.env-group button[data-time]')) {
               button.setAttribute('aria-pressed', String(Number(button.dataset.time) === Math.round(envKey)));
             }
           }
           if (nextWeather !== weatherKey) {
             weatherKey = nextWeather;
-            weatherControl.select(weatherPresets[weatherKey], now);
+            weatherControl.select(weatherPresets[weatherKey], selectAt);
             for (const button of document.querySelectorAll('.env-group button[data-weather]')) {
               button.setAttribute('aria-pressed', String(button.dataset.weather === weatherKey));
             }
@@ -1812,6 +2044,7 @@ async function main() {
         startGuide(route, options = {}) {
           takeOver();
           ensureStreetDetailSync();
+          ensureGuideObstructors();
           const guideOptions = resolveGuideOptions(route, options);
           const visualPoints = options.visualPoints ?? buildVisualGuidePoints(route, guideOptions);
           storefronts.setActiveStore(guideOptions.targetStoreId ?? null);
@@ -1824,6 +2057,7 @@ async function main() {
         },
         rerouteGuide(route, options = {}) {
           ensureStreetDetailSync();
+          ensureGuideObstructors();
           const guideOptions = resolveGuideOptions(route, {
             startNodeId: streetGuide.getProgressState().currentNodeId,
             ...options,
@@ -1853,6 +2087,7 @@ async function main() {
       },
     });
     await opsController.init(initialSnapshot);
+    opsInitialized = true;
   }
   window.addEventListener('pagehide', ({ persisted }) => {
     if (persisted) return;
@@ -1975,6 +2210,46 @@ async function main() {
       idleDeadline = moving || now - idleDeadline > minInterval ? now + minInterval : idleDeadline + minInterval;
     }
   }
+  function compileSceneObjectAsync(targetObject) {
+    if (typeof renderer.compileAsync !== 'function' || !targetObject) return Promise.resolve();
+    const prevTarget = renderer.getRenderTarget();
+    let promise;
+    renderer.setRenderTarget(composer.readBuffer);
+    try {
+      promise = renderer.compileAsync(targetObject, camera, scene);
+    } finally {
+      renderer.setRenderTarget(prevTarget);
+    }
+    return promise;
+  }
+  updateMicroVisibility(camera.position.y, filmMode || external);
+  updateEnvironment(performance.now());
+  {
+    const altitude = camera.position.y;
+    const forceFullDetail = filmMode || external;
+    const nearest = Math.min(24, Math.max(0.025, Math.min(0.32, lastRange / 1050), (altitude - 210) * 0.037));
+    const targetFar = forceFullDetail ? 26000 : altitude < 35 ? 4200 : altitude < 140 ? 9500 : 18000;
+    if (Math.abs(camera.near - nearest) > 0.002 || Math.abs(camera.far - targetFar) > 500) {
+      camera.near = nearest;
+      camera.far = targetFar;
+      camera.updateProjectionMatrix();
+    }
+    camera.updateMatrixWorld();
+    streetLife.update(streetTime, atmosphere.night.value, wetness, drizzle, camera.position, forceFullDetail);
+    updateLandmarks(streetTime, atmosphere.night.value);
+    updateColabGI(atmosphere.night.value);
+    opsOverlay?.update(performance.now() / 1000, innerWidth, innerHeight, false);
+  }
+  updateShadows();
+  atmosphere.update(camera);
+  if (typeof renderer.compileAsync === 'function') {
+    const visibleOnly = {
+      traverse(cb) { scene.traverseVisible(cb); },
+      traverseVisible() {},
+    };
+    await compileSceneObjectAsync(visibleOnly);
+  }
+  firstFrameReady = true;
   draw();
   if (filmMode) {
     await new Promise((done) =>
@@ -2015,54 +2290,99 @@ async function main() {
   window.modelReady = true;
   if (filmMode) window.renderFilm(0);
   else {
-    let heroWaiting = false, heroFinished = false, idleScheduled = false;
+    const WAIT_ASYNC = Symbol('wait-async');
+    let contextPreloadStarted = false, contextPreloadDone = false, contextPreloadError = null;
+    let storefrontsCompileStarted = false, storefrontsCompileDone = false;
+    let idleScheduled = false;
+    const idle = globalThis.requestIdleCallback
+      ? callback => requestIdleCallback(callback, { timeout: 350 })
+      : callback => setTimeout(callback, 16);
+    function scheduleWarmNext() {
+      if (idleScheduled || !warmups.length) return;
+      idleScheduled = true;
+      idle(warmNext);
+    }
     const warmups = [
-      () => { ensureContext(); return true; },
-      () => { ensurePlants(); ensureStorefronts(); return true; },
-      () => { ensurePedestrians(); return true; },
-      () => { ensureProbes(); return true; },
-      () => { ensureWeatherCover(); return true; },
-      () => { ensurePickBounds(); return true; },
       () => {
-        if (heroFinished) return true;
-        if (!heroWaiting) {
-          heroWaiting = true;
-          ensureHero().finally(() => {
-            heroFinished = true;
-            if (!idleScheduled && warmups.length) {
-              idleScheduled = true;
-              idle(warmNext);
-            }
-          });
+        if (contextPreloadDone) return true;
+        if (!contextPreloadStarted) {
+          contextPreloadStarted = true;
+          atmosphere.preloadContext()
+            .catch((error) => {
+              contextPreloadError = error;
+              console.warn('背景上下文加载失败', error);
+            })
+            .finally(() => {
+              contextPreloadDone = true;
+              scheduleWarmNext();
+            });
         }
-        return false;
+        return WAIT_ASYNC;
       },
+      () => {
+        if (contextPreloadError) return true;
+        const { done, waiting, added } = atmosphere.stepContext(1500);
+        wireContextRoots(added);
+        if (waiting) {
+          atmosphere.preloadContext()
+            .catch((error) => {
+              contextPreloadError = error;
+              console.warn('背景上下文加载失败', error);
+            })
+            .finally(scheduleWarmNext);
+          return WAIT_ASYNC;
+        }
+        return done;
+      },
+      () => { ensureMicroBatches(); return true; },
+      () => setRoadLights.upgradeSurfaces(scene, bindSingleMaterial, 1),
+      () => { ensureRoadFurniture(); return true; },
+      () => { ensurePlants(); return true; },
+      () => stepGroundGrids(),
+      () => stepStorefronts(2),
+      () => {
+        if (storefrontsCompileDone || !storefronts?.root) return true;
+        if (!storefrontsCompileStarted) {
+          storefrontsCompileStarted = true;
+          compileSceneObjectAsync(storefronts.root)
+            .catch(() => {})
+            .finally(() => {
+              storefrontsCompileDone = true;
+              scheduleWarmNext();
+            });
+        }
+        return WAIT_ASYNC;
+      },
+      () => { ensurePedestrians(); return true; },
+      () => { ensureGuomaoProbe(); return true; },
+      () => { ensureEntranceProbe(); return true; },
+      () => { ensurePickBounds(); return true; },
+      () => { if (weatherKey !== 'clear') ensureWeatherCover(); return true; },
       () => { ensureWet(); return true; },
       () => atmosphere.warmupMaps(1),
       () => { ensureWet().warmup(); return true; },
     ];
-    const idle = globalThis.requestIdleCallback
-      ? callback => requestIdleCallback(callback, { timeout: 350 })
-      : callback => setTimeout(callback, 16);
     function warmNext() {
       idleScheduled = false;
+      if (!warmups.length) return;
+      const now = performance.now();
+      if (handling || move || playStart !== null || timeControl.active(now) || weatherControl.active(now)) {
+        setTimeout(() => { idleScheduled = true; idle(warmNext); }, 180);
+        return;
+      }
       try {
-        if (warmups[0]()) {
-          warmups.shift();
-        } else if (heroWaiting && !heroFinished) {
-          return;
-        }
+        const status = warmups[0]();
+        if (status === WAIT_ASYNC) return;
+        if (status) warmups.shift();
       } catch (error) {
         warmups.shift();
         console.warn('漫游预热失败', error);
       }
-      if (warmups.length) {
-        idleScheduled = true;
-        idle(warmNext);
-      }
+      scheduleWarmNext();
     }
-    idleScheduled = true;
-    setTimeout(() => { if (!idleScheduled) return; warmNext(); }, 0);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      setTimeout(() => { scheduleWarmNext(); }, 180);
+    }));
   }
   requestAnimationFrame(animate);
 }

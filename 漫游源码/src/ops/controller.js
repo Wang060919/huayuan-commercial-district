@@ -586,8 +586,8 @@ export function createOpsController({ engineClient, hooks = {} }) {
     setText(ui.opsCPreorderBtn, party.preorder?.needsReconfirm ? '确认新店预点单' : party.preorder ? '撤回模拟预点单' : '模拟预点单');
     ui.opsCRerouteBtn.disabled = seated || pending || expired || guideArrived;
     ui.opsCPreorderBtn.disabled = seated || pending || expired;
-    ui.opsCCheckinBtn.disabled = pending || expired;
-    setText(ui.opsCCheckinBtn, seated ? '已模拟核销' : '模拟到店核销入座');
+    ui.opsCCheckinBtn.disabled = seated || pending || expired || !guideArrived;
+    setText(ui.opsCCheckinBtn, seated ? '已模拟核销' : guideArrived ? '模拟到店核销入座' : '步行抵达门店后可核销');
     if (seated) {
       setText(ui.opsCLockTimer, party.onTime ? '已核销 · 按时' : '已核销 · 超时');
       setWalk(1);
@@ -798,7 +798,7 @@ export function createOpsController({ engineClient, hooks = {} }) {
   }
 
   async function checkIn() {
-    if (party?.status !== 'walking' && party?.status !== 'seated') return;
+    if (party?.status !== 'walking' || !guideArrived) return;
     const arrivalSec = party.checkedInAtSec ?? Math.max(liveNow(), party.offerAccepted.seatSec);
     if (party.status !== 'seated' && (lockSec <= 0 || arrivalSec > party.offerAccepted.lockDeadlineSec)) {
       journeyNote = '预计入座已超过锁桌期限，请重置后重新取号';

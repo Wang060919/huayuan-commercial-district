@@ -11,7 +11,6 @@ export function addBlocks(T, asset, scene) {
   const originals = new Set(),
     roofMeshes = [];
   const group = asset.scene || asset;
-  group.updateMatrixWorld(true);
   function style(m) {
     return m?.name?.includes('街区V3')
       ? families.findIndex((k) => m.name.includes(k))
@@ -47,7 +46,7 @@ export function addBlocks(T, asset, scene) {
   function textures(m, family) {
     const src = m.map;
     const count = 6;
-    const s = 768;
+    const s = 512;
     const rooms = [];
     for (let j = 0; j < count; j++)
       for (let i = 0; i < count; i++) {
@@ -62,10 +61,12 @@ export function addBlocks(T, asset, scene) {
         rooms.push({ i, j, n, x0, x1, y0, y1, p: wide ? 3 : 2 });
       }
     function apply(ctx, emit) {
-      if (!emit && src?.image) ctx.drawImage(src.image, 0, 0, s, s);
+      ctx.save();
+      ctx.scale(s / 768, s / 768);
+      if (!emit && src?.image) ctx.drawImage(src.image, 0, 0, 768, 768);
       else {
         ctx.fillStyle = emit ? '#000' : '#aaa99f';
-        ctx.fillRect(0, 0, s, s);
+        ctx.fillRect(0, 0, 768, 768);
       }
       for (const { i, j, n, x0, x1, y0, y1, p } of rooms) {
         const width = (x1 - x0) / p,
@@ -140,6 +141,7 @@ export function addBlocks(T, asset, scene) {
           ctx.fillRect(x, y + h * 0.3, w, 2);
         }
       }
+      ctx.restore();
     }
     m.map = canvasMap(src, s, (ctx) => apply(ctx, false));
     m.emissiveMap = canvasMap(src, s, (ctx) => apply(ctx, true));
@@ -315,7 +317,9 @@ export function addBlocks(T, asset, scene) {
       ob.setMatrixAt(i, d.matrix);
     });
     ob.computeBoundingSphere();
-    ob.castShadow = ob.receiveShadow = true;
+    ob.userData.detailTier = 'micro';
+    ob.castShadow = false;
+    ob.receiveShadow = true;
     scene.add(ob);
   }
   draw(

@@ -77,7 +77,7 @@ export function createWeather(scene, washers, cover) {
   }
   return {
     // Render static occluders once from above into a depth texture (orthographic => linear depth).
-    setCoverage(renderer, occluders, texel = .6) {
+    setCoverage(renderer, occluders, texel = 1.0) {
       if(!occluders.length) return;
       const box=new T.Box3();
       for(const o of occluders) box.expandByObject(o);

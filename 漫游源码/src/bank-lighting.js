@@ -218,11 +218,13 @@ function makeFixtures(T,scene) {
     dummy.scale.set(1,1,1);dummy.updateMatrix();body.setMatrixAt(i,dummy.matrix);
     dummy.scale.set(1,.30,1);dummy.updateMatrix();lens.setMatrixAt(i,dummy.matrix);
   }
+  body.userData.detailTier = 'micro';
+  lens.userData.detailTier = 'micro';
   body.computeBoundingSphere();lens.computeBoundingSphere();scene.add(body,lens);
   return lens;
 }
 
-export function addBankLighting(T,asset,scene){
+export function addBankLighting(T, asset, scene, { deferDetail = false } = {}) {
   if(scene.userData.bankFacadeLighting)return;
   const source=asset.scene||asset,materials=new Set(), forecourtMaterials=new Map();
   source.traverse(ob=>{
@@ -235,7 +237,13 @@ export function addBankLighting(T,asset,scene){
           const wet=m.clone();
           wet.onBeforeCompile=m.onBeforeCompile;
           wet.customProgramCacheKey=m.customProgramCacheKey;
-          bindWetSurface(T,scene,wet,false,true);
+          wet.userData.pavementReceiver = true;
+          wet.userData.pavementForecourt = true;
+          wet.userData.pavementRoad = false;
+          if (!deferDetail) {
+            bindWetSurface(T, scene, wet, false, true);
+            wet.userData.wetUpgraded = true;
+          }
           forecourtMaterials.set(m,wet);
         }
         return forecourtMaterials.get(m);
@@ -275,7 +283,15 @@ export function addBankLighting(T,asset,scene){
       }else if(/高区内凹拱窗|高区.*玻璃/.test(id)){
         addArchGlazing(m);nightStone(T,m,'glass');
       }else if(forecourt.test(id)){
-        bindWetSurface(T,scene,m,false);
+        if(!m.userData.pavementReceiver){
+          m.userData.pavementReceiver = true;
+          m.userData.pavementForecourt = false;
+          m.userData.pavementRoad = false;
+          if (!deferDetail) {
+            bindWetSurface(T,scene,m,false);
+            m.userData.wetUpgraded = true;
+          }
+        }
       }else if(/柱身|柱头|柱础|基座花岗岩|灰白石灰石墙体|浅米灰浮雕石|柱廊凹墙石材|柱间石墙|拱券|券拱|壁柱|高区石材|檐口石线|主墙石材/.test(id)){
         const recess=id.includes('柱廊凹墙');
         const palette=recess?0x938060:id.includes('柱身')?0xceb994:/基座|花岗岩拱券石/.test(id)?0x8693a6:/浅米灰/.test(id)?0xc0c6d1:0xa5afc2;

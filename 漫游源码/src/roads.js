@@ -1,5 +1,5 @@
 import { roadLayout } from './road-layout.js';
-import { bindWetSurface } from './wet-reflections.js';
+import { bindWetSurface, ensureRainTexture } from './wet-reflections.js';
 
 // Albedo, microsurface and height derive from the same 512 px aggregate field. The maps repeat in model-space metres through the source UVs.
 function surfaceMaps(T, type, sample, nativeNormal) {
@@ -168,94 +168,183 @@ function surfaceMaps(T, type, sample, nativeNormal) {
   textures[0].colorSpace = T.SRGBColorSpace;
   return textures;
 }
-function prepareSurfaces(T, asset, scene) {
-  const root = asset.scene || asset,
-    oldToNew = new Map(),
-    cache = new Map(),
-    v = new T.Vector3();
-  root.updateMatrixWorld(true);
-  root.traverse((ob) => {
-    if (!ob.isMesh || !ob.geometry?.attributes?.position) return;
-    const multi = Array.isArray(ob.material),
-      current = multi ? ob.material : [ob.material];
-    const replaced = current.map((old) => {
-      if (!old) return old;
-      const road = ['road', 'artery', 'bridge'].includes(old.name);
-      const owner=(ob.name || '')+' '+(ob.parent?.name || '');
-      const stone =
-        /广场.*花岗|北广场.*花岗|细粒花岗石|人行广场石材|广场嵌带/.test(old.name) &&
-        /广场|铺装|铺地|步道|排水|通廊|缘石坡道/.test(owner) && !/屋面/.test(owner);
-      if (!road && !stone) return old;
-      if (stone) {
-        const bb = new T.Box3().setFromObject(ob);
-        if (bb.min.y > 1.5 || (bb.max.y > 4.0 && !/细粒花岗石/.test(old.name))) return old;
-      }
-      const requested = old.map?.channel ?? 0,
-        uvName = requested === 0 ? 'uv' : 'uv' + requested;
-      if (!ob.geometry.getAttribute(uvName)) {
-        ob.geometry = ob.geometry.clone();
-        const pos = ob.geometry.attributes.position,
-          uv = new Float32Array(pos.count * 2),
-          tile = road ? 4.04 : 2.0;
-        for (let i = 0; i < pos.count; i++) {
-          v.fromBufferAttribute(pos, i).applyMatrix4(ob.matrixWorld);
-          uv[i * 2] = v.x / tile;
-          uv[i * 2 + 1] = -v.z / tile;
+export function addRoads(T, asset, scene, { deferDetail = false } = {}) {
+  if (scene.userData.huayuanRoads) return scene.userData.huayuanRoads;
+
+  const oldToNew = new Map(),
+    cache = new Map();
+
+  function upgradeSurfaceMaterial(old, road, targetScene) {
+    const key = (road ? 'road' : 'stone') + '-' + (old.map?.source?.uuid || 'plain') + '-' + (old.normalMap?.source?.uuid || 'plain');
+    const maps = cache.get(key) || surfaceMaps(T, road ? 'asphalt' : 'granite', old.map, old.normalMap);
+    cache.set(key, maps);
+    const m = new T.MeshPhysicalMaterial();
+    T.MeshStandardMaterial.prototype.copy.call(m, old);
+    m.onBeforeCompile = old.onBeforeCompile;
+    m.customProgramCacheKey = old.customProgramCacheKey;
+    m.defines = { STANDARD: '', PHYSICAL: '' };
+    m.clearcoat = road ? 0.57 : 0.48;
+    m.clearcoatRoughness = road ? 0.21 : 0.18;
+    m.name = old.name + ' · 雨后微表面';
+    // Cloned samplers share the four generated image sources and GPU uploads.
+    if (old.map?.matrixAutoUpdate) old.map.updateMatrix();
+    const separateSampler = old.map && (maps[0].channel !== old.map.channel || !maps[0].matrix.equals(old.map.matrix));
+    const sampledMaps = separateSampler ? maps.map((map) => {
+      const sampler = map.clone();
+      sampler.channel = old.map.channel;
+      sampler.repeat.copy(old.map.repeat);
+      sampler.offset.copy(old.map.offset);
+      sampler.center.copy(old.map.center);
+      sampler.rotation = old.map.rotation;
+      sampler.updateMatrix();
+      return sampler;
+    }) : maps;
+    m.map = sampledMaps[0];
+    m.roughnessMap = sampledMaps[1];
+    m.roughness = road ? 0.75 : 1;
+    // Include the procedural microheight in the tangent-space normal used by WebGL.
+    m.bumpMap = sampledMaps[2];
+    m.bumpScale = road ? 0.012 : 0.007;
+    m.normalMap = sampledMaps[3];
+    m.normalScale.multiplyScalar(road ? 0.66 : 0.55);
+    if (!old.map) m.color.setRGB(0.83, 0.87, 0.9);
+    if (!old.userData.wetUpgraded) {
+      bindWetSurface(T, targetScene, m, road, Boolean(old.userData.pavementForecourt));
+    }
+    m.userData.pavementReceiver = true;
+    m.userData.pavementRoad = road;
+    m.userData.pavementSurface = true;
+    m.userData.wetUpgraded = true;
+    m.needsUpdate = true;
+    return m;
+  }
+
+  function prepareSurfaces() {
+    const root = asset.scene || asset,
+      v = new T.Vector3();
+    let rainReady = false;
+    root.traverse((ob) => {
+      if (!ob.isMesh || !ob.geometry?.attributes?.position) return;
+      const multi = Array.isArray(ob.material),
+        current = multi ? ob.material : [ob.material];
+      let changed = false;
+      const replaced = current.map((old) => {
+        if (!old) return old;
+        const road = ['road', 'artery', 'bridge'].includes(old.name);
+        const owner = (ob.name || '') + ' ' + (ob.parent?.name || '');
+        const stone =
+          /广场.*花岗|北广场.*花岗|细粒花岗石|人行广场石材|广场嵌带/.test(old.name) &&
+          /广场|铺装|铺地|步道|排水|通廊|缘石坡道/.test(owner) && !/屋面/.test(owner);
+        if (!road && !stone) return old;
+        if (stone) {
+          const bb = new T.Box3().setFromObject(ob);
+          if (bb.min.y > 1.5 || (bb.max.y > 4.0 && !/细粒花岗石/.test(old.name))) return old;
         }
-        ob.geometry.setAttribute(uvName, new T.BufferAttribute(uv, 2));
-      }
-      if (oldToNew.has(old)) return oldToNew.get(old);
-      const key = (road ? 'road' : 'stone') + '-' + (old.map?.source?.uuid || 'plain') + '-' + (old.normalMap?.source?.uuid || 'plain'),
-        maps =
-          cache.get(key) ||
-          surfaceMaps(T, road ? 'asphalt' : 'granite', old.map, old.normalMap);
-      cache.set(key, maps);
-      const m = new T.MeshPhysicalMaterial();
-      T.MeshStandardMaterial.prototype.copy.call(m, old);
-      m.onBeforeCompile = old.onBeforeCompile;
-      m.customProgramCacheKey = old.customProgramCacheKey;
-      m.defines = { STANDARD: '', PHYSICAL: '' };
-      m.clearcoat = road ? 0.57 : 0.48;
-      m.clearcoatRoughness = road ? 0.21 : 0.18;
-      m.name = old.name + ' · 雨后微表面';
-      // Cloned samplers share the four generated image sources and GPU uploads.
-      if (old.map?.matrixAutoUpdate) old.map.updateMatrix();
-      const separateSampler = old.map && (maps[0].channel !== old.map.channel || !maps[0].matrix.equals(old.map.matrix));
-      const sampledMaps = separateSampler ? maps.map(map => {
-          const sampler = map.clone();
-          sampler.channel = old.map.channel;
-          sampler.repeat.copy(old.map.repeat);
-          sampler.offset.copy(old.map.offset);
-          sampler.center.copy(old.map.center);
-          sampler.rotation = old.map.rotation;
-          sampler.updateMatrix();
-          return sampler;
-        }) : maps;
-      m.map = sampledMaps[0];
-      m.roughnessMap = sampledMaps[1];
-      m.roughness = road ? 0.75 : 1;
-      // Include the procedural microheight in the tangent-space normal used by WebGL.
-      m.bumpMap = sampledMaps[2];
-      m.bumpScale = road ? 0.012 : 0.007;
-      m.normalMap = sampledMaps[3];
-      m.normalScale.multiplyScalar(road ? 0.66 : 0.55);
-      if (!old.map) m.color.setRGB(0.83, 0.87, 0.9);
-      if (!old.userData.pavementReceiver) bindWetSurface(T, scene, m, road);
-      m.userData.pavementReceiver = true;
-      m.needsUpdate = true;
-      oldToNew.set(old, m);
-      return m;
+        const requested = old.map?.channel ?? 0,
+          uvName = requested === 0 ? 'uv' : 'uv' + requested;
+        if (!ob.geometry.getAttribute(uvName)) {
+          ob.geometry = ob.geometry.clone();
+          const pos = ob.geometry.attributes.position,
+            uv = new Float32Array(pos.count * 2),
+            tile = road ? 4.04 : 2.0;
+          for (let i = 0; i < pos.count; i++) {
+            v.fromBufferAttribute(pos, i).applyMatrix4(ob.matrixWorld);
+            uv[i * 2] = v.x / tile;
+            uv[i * 2 + 1] = -v.z / tile;
+          }
+          ob.geometry.setAttribute(uvName, new T.BufferAttribute(uv, 2));
+        }
+        old.userData.pavementReceiver = true;
+        old.userData.pavementRoad = road;
+        old.userData.pavementSurface = true;
+        if (deferDetail) return old;
+        if (oldToNew.has(old)) {
+          changed = true;
+          return oldToNew.get(old);
+        }
+        if (!rainReady) {
+          ensureRainTexture(T, scene);
+          rainReady = true;
+        }
+        const m = upgradeSurfaceMaterial(old, road, scene);
+        oldToNew.set(old, m);
+        changed = true;
+        return m;
+      });
+      if (changed) ob.material = multi ? replaced : replaced[0];
     });
-    ob.material = multi ? replaced : replaced[0];
-  });
-}
-export function addRoads(T, asset, scene) {
-  if (scene.userData.huayuanRoads) return;
-  scene.userData.huayuanRoads = true;
-  prepareSurfaces(T, asset, scene);
-  const group = new T.Group();
-  group.name = '花园路 · 交通设施及地铁入口示意';
-  scene.add(group);
+  }
+
+  prepareSurfaces();
+
+  let latestNight = 1;
+  let pools = null;
+  let furnitureBuilt = false;
+
+  function setRoadLights(night) {
+    latestNight = night;
+    if (pools) {
+      pools.opacity = 0.4 * night;
+      pools.visible = night > 0;
+    }
+  }
+
+  setRoadLights.upgradeSurfaces = (targetScene, onNewMaterial, maxKeys = Infinity) => {
+    const activeKeys = new Set();
+    let remaining = false;
+    let rainReady = false;
+    targetScene.traverse((ob) => {
+      if (!ob.isMesh || !ob.material) return;
+      const multi = Array.isArray(ob.material),
+        current = multi ? ob.material : [ob.material];
+      let changed = false;
+      const replaced = current.map((old) => {
+        if (!old?.userData?.pavementReceiver || old.userData.wetUpgraded) return old;
+        if (oldToNew.has(old)) {
+          changed = true;
+          return oldToNew.get(old);
+        }
+        const road = Boolean(old.userData.pavementRoad);
+        const key = old.userData.pavementSurface
+          ? (road ? 'road' : 'stone') + '-' + (old.map?.source?.uuid || 'plain') + '-' + (old.normalMap?.source?.uuid || 'plain')
+          : 'forecourt-' + old.uuid;
+        if (!activeKeys.has(key)) {
+          if (activeKeys.size >= maxKeys) {
+            remaining = true;
+            return old;
+          }
+          activeKeys.add(key);
+        }
+        if (!rainReady) {
+          ensureRainTexture(T, targetScene);
+          rainReady = true;
+        }
+        let nextMat;
+        if (old.userData.pavementSurface) {
+          nextMat = upgradeSurfaceMaterial(old, road, targetScene);
+        } else {
+          bindWetSurface(T, targetScene, old, road, Boolean(old.userData.pavementForecourt));
+          old.userData.wetUpgraded = true;
+          old.needsUpdate = true;
+          nextMat = old;
+        }
+        onNewMaterial?.(nextMat);
+        oldToNew.set(old, nextMat);
+        changed = true;
+        return nextMat;
+      });
+      if (changed) ob.material = multi ? replaced : replaced[0];
+    });
+    return !remaining;
+  };
+
+  setRoadLights.buildFurniture = (onAdded) => {
+    if (furnitureBuilt) return;
+    furnitureBuilt = true;
+    const group = new T.Group();
+    group.name = '花园路 · 交通设施及地铁入口示意';
+    group.userData.detailTier = 'micro';
+    scene.add(group);
   const mk = (color, roughness = 0.65, metalness = 0.12, extra = {}) =>
     new T.MeshStandardMaterial({ color, roughness, metalness, ...extra });
   const paint = [mk(0xe4e6d9, 0.89, 0.02), mk(0xdfad47, 0.76, 0.04)],
@@ -419,7 +508,7 @@ export function addRoads(T, asset, scene) {
   grad.addColorStop(1, 'rgba(250,170,94,0)');
   gc.fillStyle = grad;
   gc.fillRect(0, 0, 128, 128);
-  const pools = new T.MeshBasicMaterial({
+  pools = new T.MeshBasicMaterial({
     map: new T.CanvasTexture(glow),
     transparent: true,
     fog: false,
@@ -534,6 +623,7 @@ export function addRoads(T, asset, scene) {
     }
     for (const end of [-1, 1]) {
       const sign = new T.Mesh(panel, signMaterial);
+      sign.userData.detailTier = 'micro';
       const c = f(0, end * 3.96, H - 0.22);
       sign.position.set(...c);
       sign.rotation.y = a + (end < 0 ? Math.PI : 0);
@@ -555,5 +645,14 @@ export function addRoads(T, asset, scene) {
   }
   group.userData.provenance =
     '道路与地铁口参考 OSM 现有几何。车道箭头、灯控、护栏与罩棚形制为可视化推定。';
-  return night => { pools.opacity=.4*night; pools.visible=night>0; };
+    setRoadLights(latestNight);
+    onAdded?.(group);
+    return group;
+  };
+
+  if (!deferDetail) {
+    setRoadLights.buildFurniture();
+  }
+  scene.userData.huayuanRoads = setRoadLights;
+  return setRoadLights;
 }

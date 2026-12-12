@@ -26,13 +26,31 @@ function makeRainTexture(T) {
   return texture;
 }
 function surfaceState(T, scene) {
-  if (!states.has(scene)) states.set(scene,{
-    image:{value:null}, matrix:{value:new T.Matrix4()}, pixel:{value:new T.Vector2(1/640,1/360)},
-    amount:{value:0}, wet:{value:1}, rain:{value:0}, time:{value:0}, weather:{value:makeRainTexture(T)},
-    // Shared with weather.js: top-down roof height map, so sheltered floor stays dry.
-    coverMap:{value:null}, coverRect:{value:new T.Vector4()}, coverDepth:{value:new T.Vector3()}
-  });
+  if (!states.has(scene)) {
+    const placeholder = new T.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, T.RGBAFormat);
+    placeholder.needsUpdate = true;
+    states.set(scene, {
+      image:{value:null}, matrix:{value:new T.Matrix4()}, pixel:{value:new T.Vector2(1/640,1/360)},
+      amount:{value:0}, wet:{value:1}, rain:{value:0}, time:{value:0}, weather:{value:placeholder},
+      weatherPlaceholder: placeholder, weatherReady: false,
+      // Shared with weather.js: top-down roof height map, so sheltered floor stays dry.
+      coverMap:{value:null}, coverRect:{value:new T.Vector4()}, coverDepth:{value:new T.Vector3()}
+    });
+  }
   return states.get(scene);
+}
+
+export function ensureRainTexture(T, scene) {
+  const u = surfaceState(T, scene);
+  if (u.weatherReady) return u.weather.value;
+  u.weatherReady = true;
+  const realTex = makeRainTexture(T);
+  u.weather.value = realTex;
+  if (u.weatherPlaceholder) {
+    u.weatherPlaceholder.dispose();
+    u.weatherPlaceholder = null;
+  }
+  return realTex;
 }
 
 export function rainCoverUniforms(T, scene) {
@@ -175,6 +193,7 @@ export function bindWetSurface(T, scene, m, asphalt, forecourt = false) {
 }
 
 export function createWetReflections(T,scene,renderer,filmMode=false) {
+  ensureRainTexture(T, scene);
   const u=surfaceState(T,scene), mirror=new T.PerspectiveCamera(), reflection=new T.Scene();
   const target=new T.WebGLRenderTarget(filmMode?640:512,filmMode?368:288,{type:T.HalfFloatType,samples:filmMode?4:0,generateMipmaps:true,minFilter:T.LinearMipmapLinearFilter,magFilter:T.LinearFilter,depthBuffer:true});
   target.texture.generateMipmaps=true;target.texture.name='雨后地面 · 同帧灯屏镜像';
