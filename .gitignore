@@ -6,13 +6,18 @@
 *.tmp
 .twinflow-*.html
 
-# Large source/delivery binaries (>50 MiB or Blender/archive packs) under 新版-Colab升级优化版/ and 旧版-建筑展示版/ — hosted in GitHub Release v1.0-assets
+# Large source/delivery binaries (>50 MiB or Blender/archive packs) — hosted in GitHub Release v1.0-assets
 *.blend
+archive/Colab云端升级/*.zip
 Colab云端升级/*.zip
 花园路商圈·Colab升级版.glb
 花园路商圈·建筑展示版.glb
 花园路商圈·建筑巡游.mp4
+TwinFlow智巡-花园路商圈-演示视频.mp4
 商圈漫游.html
+
+# Local-only competition submission packages (kept out of public Git)
+赛事提交材料/
 
 # Intermediate raw cutouts & superseded drafts under 路演PPT/
 路演PPT/assets/flow-raw/

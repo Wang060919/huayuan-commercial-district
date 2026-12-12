@@ -7,7 +7,7 @@
     "build": "node build.mjs",
     "optimize-glb": "node scripts/optimize-glb.mjs",
     "build:colab": "node scripts/optimize-glb.mjs && node build.mjs",
-    "build:legacy": "node build.mjs ../旧版-建筑展示版/花园路商圈·建筑展示版.glb ../旧版-建筑展示版/商圈漫游.html"
+    "build:legacy": "node build.mjs ../archive/旧版-建筑展示版/花园路商圈·建筑展示版.glb ../archive/旧版-建筑展示版/商圈漫游.html"
   },
   "engines": {
     "node": ">=18"
