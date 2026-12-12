@@ -1,0 +1,30 @@
+/* The H5 owns the title, album switch and back button. */
+header { justify-content:flex-end }
+.brand,#fullscreen { display:none!important }
+#loading { transition:none }
+#loading.done { visibility:hidden }
+@media(pointer:coarse) and (min-height:431px) {
+  .brand { display:flex!important; padding:0 12px; gap:0; margin-right:auto; height:40px; pointer-events:none; animation:room-hint 5s forwards }
+  .brand>* { display:none }
+  .brand::before { content:"拖动环顾 · 摇杆行走"; font-size:12px; color:#fff1d9 }
+}
+@media(pointer:coarse) and (max-width:353px) {
+  .brand::before { content:"拖动环顾" }
+}
+@keyframes room-hint { 0%,80% { opacity:1 } 100% { opacity:0; visibility:hidden } }
+@media(prefers-reduced-motion:reduce) { .brand { display:none!important } }
+@media(max-width:680px) {
+  #tools button { min-width:36px; min-height:36px }
+  #views button { font-size:clamp(11px,3.5vw,13px) }
+}
+@media(max-height:430px) {
+  :root { --edge:8px }
+  nav { padding-block:4px }
+  #joystick { bottom:74px; transform:scale(.81); transform-origin:bottom left }
+  #route { top:10px; bottom:auto; max-width:52vw; left:12px; transform:none }
+  .panel { max-height:calc(100% - 70px); overflow:auto }
+}
+@media(max-height:430px) and (max-width:680px) {
+  #joystick { bottom:109px }
+  #route { top:54px; max-width:calc(100% - 24px) }
+}

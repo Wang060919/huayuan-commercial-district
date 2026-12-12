@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#ffffff">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; worker-src blob:; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>TwinFlow 智巡 · 花园路商圈 C 端随行小程序</title>
+<style>/*__CSS__*/</style>
+</head>
+<body>
+<header id="top"></header>
+<main id="workspace">
+  <section class="stage" aria-label="随行小程序">
+    <div id="scanBar"></div>
+    <div class="bezel">
+      <section id="phone" aria-label="花园路随行">
+        <header id="nav"></header>
+        <div id="push" aria-live="polite" aria-label="排队优惠通知"></div>
+        <div id="toast" role="status" hidden></div>
+        <div id="mapArea">
+          <div id="map" role="region" aria-label="花园路商圈二维分层示意图，可拖动或用方向键平移" tabindex="0">
+            <div id="mapBase" aria-hidden="true"></div>
+            <div id="pins"></div>
+            <div id="you" aria-label="我的位置"></div>
+          </div>
+          <div id="mapTools"></div>
+          <div id="popup"></div>
+        </div>
+        <section id="sheet" aria-label="逛吃助手">
+          <button type="button" id="grip" aria-label="点击或上下拖动切换抽屉高度"><span></span></button>
+          <div id="sheetBody"></div>
+          <footer id="compliance"></footer>
+        </section>
+        <div id="modal" hidden></div>
+      </section>
+    </div>
+  </section>
+  <aside id="console" aria-label="AI 算法白盒透视台">
+    <section id="events" class="panel"></section>
+    <section id="dispatch" class="panel" aria-label="优惠政策实时推送台"></section>
+    <section id="insights" class="panel"></section>
+    <section id="proof" class="panel"></section>
+  </aside>
+</main>
+<noscript>请在浏览器中启用 JavaScript 后打开花园路随行。</noscript>
+<script>/*__JS__*/</script>
+<!--ROOM-->
+</body>
+</html>

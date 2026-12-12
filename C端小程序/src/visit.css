@@ -1,0 +1,133 @@
+/* S03 is the only merchant with a furnished interior. */
+.visitRoom { font-size:13px; font-weight:600; border-radius:11px; color:var(--blueText); min-height:38px; gap:5px }
+.visitRoom.feature,.visitRoom.strip {
+  color:#fff; text-shadow:0 1px 4px #26150b5c; width:100%; margin-top:10px; padding:12px 13px; text-align:left;
+  justify-content:space-between; background:linear-gradient(88deg,#21160ef0 1%,#2d180d9e 41%,#24120720 80%),var(--warm-cover) center 50% / cover #67472e;
+  box-shadow:inset 0 0 0 1px #38231926; min-height:76px; overflow:hidden; border-radius:14px;
+}
+.visitIntro { display:grid; gap:4px }
+.visitIntro b { font-size:16px; letter-spacing:.02em }
+.visitIntro>span { color:#ffefd7; font-size:11.5px; font-weight:420 }
+.enterRoom {
+  display:inline-flex; align-items:center; gap:5px; height:33px; padding:0 8px 0 10px; border-radius:24px;
+  background:#fffbf0f5; color:#542e12; font-weight:650; font-size:12px; text-shadow:none;
+}
+.enterRoom .ic:last-child { margin-left:-3px }
+.visitRoom.strip {
+  min-height:43px; padding:0 12px; border-radius:9px; font-size:12.5px;
+  background:linear-gradient(90deg,#271308d9,#47271385 55%,#2b120774),var(--warm-cover) center 49% / cover #533124;
+  justify-content:flex-start;
+}
+.visitRoom.strip>span { margin-left:auto; font-size:12px; font-weight:530 }
+.visitLine { padding:0 12px 10px }
+.visitLine .visitRoom { margin:0 }
+.popupActions { display:flex; gap:7px; align-items:stretch; margin-top:2px }
+.popupActions .visitRoom { flex:none; min-height:36px; border:1px solid var(--ops-blue-border); padding:0 10px; background:var(--ops-blue-soft); font-size:12px }
+.popupActions .primary { flex:1; margin-top:0 }
+@container (max-width:355px) {
+  .popupActions .visitRoom { padding:0 6px; gap:3px }
+  .popupActions .primary { font-size:12px; padding-inline:3px; gap:3px }
+  .visitRoom.feature { min-height:63px; padding:9px 10px }
+}
+@media(max-height:745px) {
+  .visitRoom.feature { min-height:56px; margin-top:7px; padding-block:7px }
+  #sheet[data-mode=home] .homeHead+.choices { margin-top:6px }
+  #sheet[data-mode=home] .sorts { margin:4px 0 6px }
+  #sheet[data-mode=home] .ctas { gap:5px }
+}
+#phone:has(.visitRoom.feature) .shopHeader { margin-top:12px }
+
+/* The native dialog places both real phones and the desktop demo in a
+   full-window inspection mode without replacing the route underneath. */
+#warmVisit {
+  --cream:#fff6e7; --soft:#e7c899; --dark:#231b15;
+  position:fixed; inset:0; z-index:20;
+  margin:0; padding:0; border:0; width:100%; max-width:none; height:100vh; height:100dvh; max-height:none;
+  color:var(--cream); background:var(--dark); overflow:hidden; overscroll-behavior:contain;
+  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
+}
+#warmVisit[open] { display:flex; flex-direction:column }
+#warmVisit:not([open]) { display:none }
+#warmVisit::backdrop { background:#211911 }
+#warmVisit button:focus-visible { outline:2px solid #f5cb8a; outline-offset:-2px }
+.visitBar { flex:none; display:grid; grid-template-columns:1fr auto 1fr; align-items:center; min-height:60px;
+  padding:7px clamp(12px,3vw,32px); gap:9px; border-bottom:1px solid #ffedc619; background:#251d17 }
+.visitTitle { text-align:center }
+.visitTitle h2 { font-weight:600; font-size:17px; letter-spacing:.03em }
+.visitTitle small { color:var(--soft); font-size:11px }
+.visitBar>button { justify-self:start; font-size:14px; min-height:40px; min-width:40px; padding-right:6px; border-radius:22px }
+.visitModes { justify-self:end; display:flex; align-items:center; padding:3px; background:#fff2dc12; border-radius:28px }
+.visitModes button { height:34px; border-radius:20px; padding:0 12px; font-size:13px; font-weight:540; gap:5px }
+#warmVisit button:hover { background-color:#fff2dc17 }
+#warmVisit .visitModes [aria-pressed=true] { background:#ffe3b0; color:#37291a }
+.visitStage { position:relative; flex:1; min-height:0; isolation:isolate }
+.visitWorld,.visitWait,.visitAlbum { position:absolute; inset:0 }
+.visitWorld iframe { display:block; width:100%; height:100%; border:0; background:#251b14 }
+.visitWait {
+  display:flex; flex-direction:column; align-items:center; justify-content:flex-end; gap:16px;
+  background:linear-gradient(transparent 38%,#23160d4d 55%,#21160eef 84%,#21160e),var(--warm-cover) 45% 50% / cover #261b12;
+  padding-bottom:clamp(26px,8vh,95px);
+}
+.visitWait p { display:flex; gap:10px; align-items:center; text-shadow:0 1px 5px #27160b; font-size:18px; font-weight:570; letter-spacing:.04em }
+.visitWait button { border-radius:24px; padding:12px 17px; font-size:13px; border:1px solid #ffe8bb7a; background-color:#261b1266; color:var(--cream) }
+.visitSpinner { width:21px; height:21px; border:2px solid #fff5dd52; border-top-color:var(--soft); border-radius:50%; animation:arrival 1.2s linear infinite }
+@keyframes arrival { to { transform:rotate(360deg) } }
+.visitAlbum {
+  display:flex; flex-direction:column; align-items:center; justify-content:center; background:linear-gradient(160deg,#392b21,#1d1814 52%,#221913);
+  gap:clamp(10px,2vh,20px); padding:clamp(10px,2.2vh,24px) 0; overflow:auto;
+}
+.visitAlert { color:#f7d9a9; font-size:13px; text-align:center; flex:none }
+.visitPhoto { position:relative; width:100%; min-height:96px; height:auto; aspect-ratio:16 / 9; max-width:1600px; touch-action:pan-y pinch-zoom; user-select:none }
+.visitPhoto img { display:block; width:100%; height:100%; object-fit:contain; pointer-events:none }
+.visitPhoto button { position:absolute; top:50%; transform:translateY(-50%); width:42px; height:42px; border-radius:50%; border:1px solid #fff2dc4d; background:#20140cb8; color:white }
+.visitPhoto [data-room-action=prev] { left:clamp(9px,2vw,22px) }
+.visitPhoto [data-room-action=prev] svg { transform:rotate(180deg) }
+.visitPhoto [data-room-action=next] { right:clamp(9px,2vw,22px) }
+.visitPhoto [data-room-action=fit] { display:none }
+.visitCaption { flex:none; width:min(100% - 36px,760px); margin-inline:auto }
+.visitCaption h3 { font-size:20px; font-weight:580; margin-bottom:6px; letter-spacing:.025em }
+.visitCaption span { float:right; color:var(--soft); font-size:13px; line-height:28px }
+.visitCaption p { color:#e0d3c4; font-size:14px; line-height:1.65 }
+.visitAlbum>small { color:#baa999; font-size:11.5px; text-align:center; padding-inline:14px }
+.visitRail { display:flex; position:relative; flex:none; width:max-content; max-width:100%; gap:8px; padding:1px 14px;
+  overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; scroll-snap-type:x proximity; scroll-padding-inline:14px }
+.visitRail button { flex:none; width:100px; height:64px; border:2px solid transparent; padding:2px; border-radius:10px; position:relative; overflow:hidden; opacity:.65; scroll-snap-align:center }
+.visitRail button img { border-radius:6px; display:block; width:100%; height:100%; object-fit:cover }
+.visitRail button[aria-pressed=true] { opacity:1; border-color:#ffdc9c }
+@media(max-width:760px) {
+  .visitBar { min-height:54px; grid-template-columns:auto minmax(0,1fr) auto; gap:8px; padding:6px 12px }
+  .visitTitle { text-align:left }
+  .visitTitle h2 { font-size:15px }
+  .visitModes button { font-size:12.5px; padding-inline:10px; gap:4px }
+  .visitBar>button { padding-right:9px; border-radius:0; border-right:1px solid #ffedc633; min-height:38px }
+  .visitPhoto button { width:36px; height:36px }
+  .visitCaption { min-height:82px }
+  .visitRail button { width:83px; height:61px }
+}
+@media(max-width:610px) and (min-height:620px) {
+  .visitPhoto { aspect-ratio:1.06; max-height:52dvh }
+  .visitPhoto img { object-fit:cover }
+  .visitPhoto.whole img { object-fit:contain }
+  .visitPhoto [data-room-action=fit] {
+    display:flex; inset:auto 12px 12px auto; transform:none; width:auto; padding:0 12px; font-size:12px;
+  }
+}
+@media(hover:hover) {
+  #warmVisit .visitPhoto button:hover { background:#231b15da }
+}
+@media(max-width:365px) {
+  .visitBar { padding-inline:9px; gap:6px }
+  .visitBar>button { min-width:30px; width:30px; padding-right:4px }
+  .visitBar>button span { display:none }
+  .visitModes button { padding-inline:8px }
+  .visitTitle h2 { font-size:14px }
+}
+@media(max-height:510px) {
+  .visitBar { min-height:44px; padding-block:4px }
+  .visitModes button { height:30px }
+  .visitAlbum { padding-block:6px; gap:6px }
+  .visitAlbum>small,.visitRail,.visitCaption p { display:none }
+  .visitCaption { min-height:0 }
+  .visitCaption h3 { font-size:15px; line-height:28px; margin:0 }
+}
+@media(prefers-reduced-motion:reduce) { .visitSpinner { animation:none } }
