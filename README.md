@@ -104,12 +104,10 @@ npm run build:legacy   # 重新构建旧版 ../archive/旧版-建筑展示版/�
 
 ## GitHub Release 大文件交付资产（`v1.0-assets`）
 
-由于 GitHub 单文件体积极限（100 MiB），以下演示成片视频、原始三维工程与未压缩模型托管于本仓库 Release `v1.0-assets`：
+由于 GitHub 单文件体积极限（100 MiB），以下原始三维工程与未压缩源模型托管于本仓库 Release `v1.0-assets`：
 
-- `TwinFlow-demo-video.mp4`（138.98 MiB，1080p 赛道一演示成片，本地已归档至 `../_archive/legacy-binaries/新版-Colab原始源/`）
 - `Colab.glb`（143.16 MiB，Colab 云端烘焙升级原始未压缩 GLB，本地已归档至 `../_archive/legacy-binaries/新版-Colab原始源/`）
 - `Colab.blend`（72.96 MiB，Blender 升级工程文件，本地已归档至 `../_archive/legacy-binaries/新版-Colab原始源/`）
-- `default.mp4`（132.58 MiB，1080p 旧版建筑巡游成片）
 - `default.glb`（106.60 MiB，旧版基础建筑展示版 GLB）
 - `default.blend`（48.06 MiB，旧版基础建筑展示版 Blender 工程）
 - `default.html`（52.78 MiB，优化前原版单文件漫游 HTML）
